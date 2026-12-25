@@ -351,64 +351,75 @@ func visibleConfigNode(n *model.Node) bool {
 }
 
 // nodeHasVisibleChildren reports whether encoding n in XML would emit any
-// child element. Only existence matters here, so children are inspected
-// directly without ordering or QName lookups.
-func nodeHasVisibleChildren(n *model.Node, filter model.ContentFilter) bool {
+// child element. Only existence matters here; immutable nodes reuse their
+// cached schema-ordered child slice to avoid map iteration.
+func nodeHasVisibleChildren(n *model.Node, def *model.SchemaNode, filter model.ContentFilter) bool {
 	if n == nil {
 		return false
 	}
-	if filter == model.ContentAll {
-		for _, ch := range n.Children {
-			if ch == nil {
-				continue
-			}
-			if ch.Kind != model.NodeList {
-				return true
-			}
-			for _, e := range ch.Entries {
-				if e != nil {
+	kids := n.CachedChildOrder(def)
+	if kids == nil {
+		if len(n.Children) == 0 {
+			return false
+		}
+		if filter == model.ContentAll {
+			for _, ch := range n.Children {
+				if childHasVisible(ch, filter) {
 					return true
 				}
+			}
+			return false
+		}
+		for _, ch := range n.Children {
+			if ch != nil && childHasVisible(ch, filter) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, ch := range kids {
+		if ch != nil && childHasVisible(ch, filter) {
+			return true
+		}
+	}
+	return false
+}
+
+func childHasVisible(ch *model.Node, filter model.ContentFilter) bool {
+	if ch == nil {
+		return false
+	}
+	if filter == model.ContentAll {
+		if ch.Kind != model.NodeList {
+			return true
+		}
+		for _, e := range ch.Entries {
+			if e != nil {
+				return true
 			}
 		}
 		return false
 	}
 	if filter == model.ContentConfig {
-		for _, ch := range n.Children {
-			if ch == nil {
-				continue
-			}
-			if ch.Kind == model.NodeList {
-				for _, e := range ch.Entries {
-					if e != nil && visibleConfigNode(e) {
-						return true
-					}
+		if ch.Kind == model.NodeList {
+			for _, e := range ch.Entries {
+				if e != nil && visibleConfigNode(e) {
+					return true
 				}
-				continue
 			}
-			if visibleConfigNode(ch) {
+			return false
+		}
+		return visibleConfigNode(ch)
+	}
+	if ch.Kind == model.NodeList {
+		for _, e := range ch.Entries {
+			if nodeVisible(e, filter) {
 				return true
 			}
 		}
 		return false
 	}
-	for _, ch := range n.Children {
-		if ch == nil {
-			continue
-		}
-		if ch.Kind == model.NodeList {
-			for _, e := range ch.Entries {
-				if nodeVisible(e, filter) {
-					return true
-				}
-			}
-			continue
-		}
-		if nodeVisible(ch, filter) {
-			return true
-		}
-	}
-	return false
+	return nodeVisible(ch, filter)
 }
 
 // pathFrame is one element on the decode path, used to render Error.Path.

@@ -199,6 +199,11 @@ type xmlEncoder struct {
 
 	declMod string
 	declRaw []byte
+
+	pendingDecls []prefixDecl
+	hoistMods    []string
+	hoistPrefix  []string
+	hoistDecls   []prefixDecl
 }
 
 func (e *xmlEncoder) orderFor(def *model.SchemaNode) *childOrder {
@@ -261,7 +266,7 @@ func (e *xmlEncoder) indent(depth int) {
 
 func (e *xmlEncoder) writeOpen(qname model.QName, op model.EditOp, decls []prefixDecl, selfClose bool) (nsScope, *model.Error) {
 	parent := nsScope{ns: e.defaultNS, mod: e.defaultMod}
-	if op == model.OpNone && len(decls) == 0 && qname.Module == e.defaultMod {
+	if op == model.OpNone && len(decls) == 0 && len(e.pendingDecls) == 0 && qname.Module == e.defaultMod {
 		// Common case: same default namespace, no declarations or operation.
 		e.buf = append(e.buf, '<')
 		e.buf = append(e.buf, qname.Name...)
@@ -289,6 +294,20 @@ func (e *xmlEncoder) writeOpen(qname model.QName, op model.EditOp, decls []prefi
 		e.defaultNS = ns
 	}
 	e.defaultMod = qname.Module
+	if len(e.pendingDecls) > 0 {
+		for _, d := range e.pendingDecls {
+			if d.raw != nil {
+				e.buf = append(e.buf, d.raw...)
+				continue
+			}
+			e.buf = append(e.buf, ` xmlns:`...)
+			e.buf = append(e.buf, d.prefix...)
+			e.buf = append(e.buf, `="`...)
+			e.buf = appendXMLAttr(e.buf, d.uri)
+			e.buf = append(e.buf, '"')
+		}
+		e.pendingDecls = e.pendingDecls[:0]
+	}
 	for _, d := range decls {
 		if d.raw != nil {
 			e.buf = append(e.buf, d.raw...)
@@ -327,11 +346,134 @@ func (e *xmlEncoder) writeClose(local string, parent nsScope) {
 	e.defaultNS, e.defaultMod = parent.ns, parent.mod
 }
 
+// prepareScopedPrefixes scans root for identityref values and prepares unique
+// prefix declarations that can be emitted once on the outermost element.
+func (e *xmlEncoder) prepareScopedPrefixes(root *model.Node) {
+	if root == nil {
+		return
+	}
+	var mods []string
+	var walk func(n *model.Node)
+	walk = func(n *model.Node) {
+		if n == nil {
+			return
+		}
+		switch n.Kind {
+		case model.NodeLeaf:
+			if n.Value.Kind == model.KindIdentityRef {
+				if i := strings.IndexByte(n.Value.Str, ':'); i > 0 {
+					mod := n.Value.Str[:i]
+					found := false
+					for _, m := range mods {
+						if m == mod {
+							found = true
+							break
+						}
+					}
+					if !found {
+						mods = append(mods, mod)
+					}
+				}
+			}
+			return
+		case model.NodeLeafList:
+			for _, v := range n.Values {
+				if v.Kind == model.KindIdentityRef {
+					if i := strings.IndexByte(v.Str, ':'); i > 0 {
+						mod := v.Str[:i]
+						found := false
+						for _, m := range mods {
+							if m == mod {
+								found = true
+								break
+							}
+						}
+						if !found {
+							mods = append(mods, mod)
+						}
+					}
+				}
+			}
+			return
+		case model.NodeAnyData, model.NodeAnyXML:
+			return
+		}
+		if kids := n.CachedChildOrder(n.Def); kids != nil {
+			for _, ch := range kids {
+				walk(ch)
+			}
+		} else {
+			for _, ch := range n.Children {
+				walk(ch)
+			}
+		}
+		for _, ent := range n.Entries {
+			walk(ent)
+		}
+	}
+	walk(root)
+	var used []string
+	for _, mod := range mods {
+		m := e.modInfo(mod)
+		if m == nil || m.Namespace == "" {
+			continue
+		}
+		cand := moduleXMLPrefix(m)
+		suffix := 1
+		for {
+			conflict := false
+			for _, u := range used {
+				if u == cand {
+					conflict = true
+					break
+				}
+			}
+			if !conflict {
+				break
+			}
+			suffix++
+			cand = moduleXMLPrefix(m) + "_" + strconv.Itoa(suffix)
+		}
+		used = append(used, cand)
+		e.hoistMods = append(e.hoistMods, mod)
+		e.hoistPrefix = append(e.hoistPrefix, cand)
+		raw := make([]byte, 0, len(cand)+len(m.Namespace)+12)
+		raw = append(raw, ` xmlns:`...)
+		raw = append(raw, cand...)
+		raw = append(raw, `="`...)
+		raw = appendXMLAttr(raw, m.Namespace)
+		raw = append(raw, '"')
+		e.hoistDecls = append(e.hoistDecls, prefixDecl{prefix: cand, module: mod, uri: m.Namespace, raw: raw})
+	}
+}
+
+func (e *xmlEncoder) hoistedPrefix(mod string) (string, bool) {
+	for i, m := range e.hoistMods {
+		if m == mod {
+			return e.hoistPrefix[i], true
+		}
+	}
+	return "", false
+}
+
+func (e *xmlEncoder) setTopDecls() {
+	if e.opts.ScopePrefixes && len(e.hoistDecls) > 0 {
+		e.pendingDecls = e.hoistDecls
+	}
+}
+
 func (e *xmlEncoder) encodeTree(t *model.Tree) *model.Error {
+	if e.opts.ScopePrefixes {
+		e.prepareScopedPrefixes(t.Root)
+	}
 	return e.emitFragmentChildren(t.Root, nil, 0)
 }
 
 func (e *xmlEncoder) encodeNode(node *model.Node) *model.Error {
+	if e.opts.ScopePrefixes {
+		e.prepareScopedPrefixes(node)
+		e.pendingDecls = e.hoistDecls
+	}
 	def := node.Def
 	if def != nil && (def.Kind == model.SchemaInput || def.Kind == model.SchemaOutput ||
 		def.Kind == model.SchemaNotification || def.Kind == model.SchemaRPC ||
@@ -450,6 +592,7 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 				if q.IsZero() && ldef != nil {
 					q = ldef.QName
 				}
+				e.setTopDecls()
 				if err := e.emitElement(entry, ldef, q, depth, entryOp(entry, ch)); err != nil {
 					firstErr = err
 					return false
@@ -470,6 +613,7 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 				if q.IsZero() && ldef != nil {
 					q = ldef.QName
 				}
+				e.setTopDecls()
 				if err := e.emitLeafText(q, ldef, v, leafListElemOp(ch, i)); err != nil {
 					firstErr = err
 					return false
@@ -485,6 +629,7 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 			if q.IsZero() && cd != nil {
 				q = cd.QName
 			}
+			e.setTopDecls()
 			if err := e.emitLeafText(q, cd, ch.Value, ch.Op); err != nil {
 				firstErr = err
 				return false
@@ -499,6 +644,7 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 			if q.IsZero() && cd != nil {
 				q = cd.QName
 			}
+			e.setTopDecls()
 			if err := e.emitElement(ch, cd, q, depth, ch.Op); err != nil {
 				firstErr = err
 				return false
@@ -634,8 +780,8 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 				childDef = in
 			}
 		}
-		hasKids := nodeHasVisibleChildren(node, e.content)
-		if op == model.OpNone && qname.Module == e.defaultMod {
+		hasKids := nodeHasVisibleChildren(node, childDef, e.content)
+		if op == model.OpNone && qname.Module == e.defaultMod && len(e.pendingDecls) == 0 {
 			e.buf = append(e.buf, '<')
 			e.buf = append(e.buf, qname.Name...)
 			if !hasKids {
@@ -703,7 +849,7 @@ func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v mo
 	// Fast path: a plain leaf with no edit operation or prefix declarations
 	// emits <name>text</name>; it has no children, so the namespace scope does
 	// not change and no open/close scope bookkeeping is needed.
-	if op == model.OpNone && v.Str != "" {
+	if op == model.OpNone && v.Str != "" && len(e.pendingDecls) == 0 {
 		switch v.Kind {
 		case model.KindEmpty, model.KindIdentityRef, model.KindInstanceID:
 		default:
@@ -754,23 +900,55 @@ func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v mo
 				fmt.Sprintf("codec: module %q has no XML namespace", mod))
 		}
 		p := moduleXMLPrefix(m)
+		hoisted := false
+		if e.opts.ScopePrefixes {
+			if hp, ok := e.hoistedPrefix(mod); ok {
+				p = hp
+				hoisted = true
+			}
+		}
 		e.scratch = e.scratch[:0]
 		e.scratch = append(e.scratch, p...)
 		e.scratch = append(e.scratch, ':')
 		e.scratch = append(e.scratch, local...)
 		byteText = e.scratch
-		if mod != e.declMod {
-			e.declMod = mod
-			e.declRaw = e.declRaw[:0]
-			e.declRaw = append(e.declRaw, ` xmlns:`...)
-			e.declRaw = append(e.declRaw, p...)
-			e.declRaw = append(e.declRaw, `="`...)
-			e.declRaw = appendXMLAttr(e.declRaw, m.Namespace)
-			e.declRaw = append(e.declRaw, '"')
+		if hoisted {
+			if op == model.OpNone && qname.Module == e.defaultMod && len(e.pendingDecls) == 0 {
+				e.buf = append(e.buf, '<')
+				e.buf = append(e.buf, qname.Name...)
+				e.buf = append(e.buf, '>')
+				e.buf = appendXMLTextBytes(e.buf, byteText)
+				e.buf = append(e.buf, "</"...)
+				e.buf = append(e.buf, qname.Name...)
+				e.buf = append(e.buf, '>')
+				return nil
+			}
+			hasText = true
+		} else {
+			if mod != e.declMod {
+				e.declMod = mod
+				e.declRaw = e.declRaw[:0]
+				e.declRaw = append(e.declRaw, ` xmlns:`...)
+				e.declRaw = append(e.declRaw, p...)
+				e.declRaw = append(e.declRaw, `="`...)
+				e.declRaw = appendXMLAttr(e.declRaw, m.Namespace)
+				e.declRaw = append(e.declRaw, '"')
+			}
+			if op == model.OpNone && qname.Module == e.defaultMod && len(e.pendingDecls) == 0 {
+				e.buf = append(e.buf, '<')
+				e.buf = append(e.buf, qname.Name...)
+				e.buf = append(e.buf, e.declRaw...)
+				e.buf = append(e.buf, '>')
+				e.buf = appendXMLTextBytes(e.buf, byteText)
+				e.buf = append(e.buf, "</"...)
+				e.buf = append(e.buf, qname.Name...)
+				e.buf = append(e.buf, '>')
+				return nil
+			}
+			e.declBuf[0] = prefixDecl{prefix: p, module: mod, uri: m.Namespace, raw: e.declRaw}
+			decls = e.declBuf[:1]
+			hasText = true
 		}
-		e.declBuf[0] = prefixDecl{prefix: p, module: mod, uri: m.Namespace, raw: e.declRaw}
-		decls = e.declBuf[:1]
-		hasText = true
 	case model.KindInstanceID:
 		ps := prefixSet{c: e.c}
 		b, err := rewriteInstanceIDToXML(e.c, &ps, v.Str, e.scratch[:0])

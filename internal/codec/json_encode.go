@@ -193,42 +193,74 @@ func (e *jsonEncoder) writeRootWrapper(q model.QName, writeValue func() *model.E
 func (e *jsonEncoder) writeObjectMembers(node *model.Node, parentDef *model.SchemaNode, parentModule string, topLevel bool, depth int) *model.Error {
 	e.buf = append(e.buf, '{')
 	emitted := 0
-	var firstErr *model.Error
-	forEachChild(node, parentDef, e.orderFor(parentDef), func(cd *model.SchemaNode, ch *model.Node) bool {
-		if ch == nil {
+	if kids := node.CachedChildOrder(parentDef); kids != nil {
+		for _, ch := range kids {
+			if ch == nil {
+				continue
+			}
+			cd := ch.Def
+			if e.content != model.ContentAll && !nodeVisible(ch, e.content) {
+				continue
+			}
+			q := ch.QName
+			if q.IsZero() && cd != nil {
+				q = cd.QName
+			}
+			if emitted > 0 {
+				e.buf = append(e.buf, ',')
+			}
+			if e.opts.Pretty {
+				e.buf = append(e.buf, '\n')
+				e.indent(depth + 1)
+			}
+			e.buf = appendJSONMemberName(e.buf, q, parentModule, topLevel)
+			e.buf = append(e.buf, ':')
+			if e.opts.Pretty {
+				e.buf = append(e.buf, ' ')
+			}
+			if err := e.writeMemberValue(ch, cd, q, depth+1); err != nil {
+				return err
+			}
+			emitted++
+		}
+	} else {
+		var firstErr *model.Error
+		forEachChild(node, parentDef, e.orderFor(parentDef), func(cd *model.SchemaNode, ch *model.Node) bool {
+			if ch == nil {
+				return true
+			}
+			if cd == nil {
+				cd = ch.Def
+			}
+			if e.content != model.ContentAll && !nodeVisible(ch, e.content) {
+				return true
+			}
+			q := ch.QName
+			if q.IsZero() && cd != nil {
+				q = cd.QName
+			}
+			if emitted > 0 {
+				e.buf = append(e.buf, ',')
+			}
+			if e.opts.Pretty {
+				e.buf = append(e.buf, '\n')
+				e.indent(depth + 1)
+			}
+			e.buf = appendJSONMemberName(e.buf, q, parentModule, topLevel)
+			e.buf = append(e.buf, ':')
+			if e.opts.Pretty {
+				e.buf = append(e.buf, ' ')
+			}
+			if err := e.writeMemberValue(ch, cd, q, depth+1); err != nil {
+				firstErr = err
+				return false
+			}
+			emitted++
 			return true
+		})
+		if firstErr != nil {
+			return firstErr
 		}
-		if cd == nil {
-			cd = ch.Def
-		}
-		if e.content != model.ContentAll && !nodeVisible(ch, e.content) {
-			return true
-		}
-		q := ch.QName
-		if q.IsZero() && cd != nil {
-			q = cd.QName
-		}
-		if emitted > 0 {
-			e.buf = append(e.buf, ',')
-		}
-		if e.opts.Pretty {
-			e.buf = append(e.buf, '\n')
-			e.indent(depth + 1)
-		}
-		e.buf = appendJSONMemberName(e.buf, q, parentModule, topLevel)
-		e.buf = append(e.buf, ':')
-		if e.opts.Pretty {
-			e.buf = append(e.buf, ' ')
-		}
-		if err := e.writeMemberValue(ch, cd, q, depth+1); err != nil {
-			firstErr = err
-			return false
-		}
-		emitted++
-		return true
-	})
-	if firstErr != nil {
-		return firstErr
 	}
 	if emitted > 0 && e.opts.Pretty {
 		e.buf = append(e.buf, '\n')

@@ -191,7 +191,7 @@ func (s *session) handleGet(op *xmlNode, configOnly bool) ([]*model.Error, bool)
 		s.out.appendString("<data/>")
 		return nil, false
 	}
-	opts := api.EncodeOptions{Content: model.ContentAll}
+	opts := api.EncodeOptions{Content: model.ContentAll, ScopePrefixes: true}
 	if configOnly {
 		opts.Content = model.ContentConfig
 	}

@@ -42,6 +42,12 @@ type EncodeOptions struct {
 	// "" (server default: explicit), "explicit", "trim", "report-all",
 	// "report-all-tagged" (P1; implementations may support only "explicit").
 	WithDefaults string
+	// ScopePrefixes hoists identityref prefix declarations to the outermost
+	// encoded XML element(s) when they are in scope for the whole encoded
+	// subtree, instead of repeating xmlns:prefix on every identityref leaf.
+	// Output remains namespace-equivalent; disabled by default (per-element
+	// declarations).
+	ScopePrefixes bool
 }
 
 // Codec converts between YANG-modeled XML (RFC 7950) / JSON (RFC 7951)

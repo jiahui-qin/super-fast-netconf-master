@@ -417,6 +417,8 @@ func (c *compiler) buildModules(active map[string]*fileUnit, subsFor map[*fileUn
 	}
 	sort.Strings(names)
 	subCtxs := map[*fileUnit]*modCtx{}
+	c.schema.Modules = make([]*model.Module, 0, len(names))
+	c.schema.ModuleIndex = make(map[string]*model.Module, len(names))
 
 	for _, name := range names {
 		u := active[name]
@@ -584,6 +586,22 @@ func (c *compiler) buildModules(active map[string]*fileUnit, subsFor map[*fileUn
 			return serr
 		}
 		ctx.topScope = sc
+	}
+
+	// Size identity maps/slices up front so they do not rehash while
+	// assembling the module set.
+	idCount := 0
+	for _, ctx := range c.modList {
+		for _, st := range ctx.stmts {
+			if st.Keyword == "identity" {
+				idCount++
+			}
+		}
+	}
+	if idCount > 0 {
+		c.schema.IdentityIndex = make(map[model.QName]*model.Identity, idCount)
+		c.schema.Identities = make([]*model.Identity, 0, idCount)
+		c.identityStmt = make(map[model.QName]*Stmt, idCount)
 	}
 
 	// Features, extension declarations and identities.
