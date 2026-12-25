@@ -1,13 +1,15 @@
 # lighty 24.1.0 性能基线调查（本机实测可行性）
 
-> 调查日期：2026-12-25；工作区：`/root/netconf`；上游源码：`/root/netconf/reference/lighty`。
-> 本文件只做可行性调查与准备，**未执行任何构建、启动或压测**；除特别标注"实测"的检查外，所有性能数字均为厂商口径。
-> 文中"实测"均指本次调查中实际执行的命令及其输出；所有"估算"均明确标注，待后续实测替换。
+> 可行性调查日期：2026-12-25；**本机实测日期：2026-12-26**；工作区：`/root/netconf`；上游源码：`/root/netconf/reference/lighty`（实际为 25.0.0-SNAPSHOT）。
+> 第 1–7 节是 2026-12-25 的可行性调查与准备（§3.3 的 `validate` 也是当时实测）；**第 8 节是 2026-12-26 在本机实际构建并跑起 24.1.0 示例后的实测结果**（24.1.0 tag 源码下载并解压在 `/tmp/lighty-24.1.0-src/lighty-24.1.0`）。
+> 文中"本机实测"指实际执行的命令及其输出；未执行/未测的内容明确标注"未测/估算"；厂商口径数字统一在 §5 并注明来源。**切勿把 §5 的厂商数字与 §8 的本机实测混为一谈。**
 
 ## 0. 一句话结论
 
 **可以在本机实测上游 lighty 24.1.0，推荐路径为：下载 24.1.0 tag 源码 tarball，只构建 `lighty-examples` 中的单个 RESTCONF 示例模块（依赖全部取自 Maven Central 24.1.0，无需整仓构建），用受限堆（`-Xmx768m`）启动并采集启动时间/RSS/堆/RESTCONF 吞吐。**
 上游 24.1.0 **没有可直接下载的 fat jar 或 release zip**：GitHub Release 只提供源码包；示例和 RNC app 不在 Maven Central；官方二进制是 `ghcr.io/pantheontech/lighty-rnc:24.1.0` 容器镜像（压缩约 215.8 MiB），但本机 Docker daemon 未运行。本机可用内存仅约 2.0–2.2 GiB（且已有约 3 GiB swap 被占用），必须以受限 JVM 堆运行并避免并行构建。
+
+**2026-12-26 补充（已实测）**：按路径 A 实际构建并启动成功。单模块 `package` 用时 **3:02 min**（`ELAPSED=183.58s`、Maven 峰值 RSS 484,628 KB），产物 `bin.zip` 142 MB、`lib/` 157 MB（339 个 jar）；`-Xmx768m` 下连续 3 次启动的应用级启动时间 **7.352 / 7.396 / 7.566 s**（中位数 7.396 s；端口就绪 7.58–8.05 s），启动后进程 RSS **503–530 MB**（中位数约 512 MiB）、PSS **501–528 MB**，RESTCONF `GET /restconf/operations` 峰值 **1083.6 rps**（c=8）、datastore `topology=topology-netconf` GET **282.1 rps**（c=4）。方法、原始输出与限制见 §8。
 
 ---
 
@@ -150,9 +152,10 @@ ELAPSED=163.76s MAXRSS=220432KB
 
 **默认行为**：无参数启动时使用默认配置，启动 Controller + Jetty RESTCONF + OpenAPI + NETCONF SBP；RESTCONF 默认 `127.0.0.1:8888`，context path `restconf`，无 AAA 认证（24.1.0 `RestConfConfiguration.java:37-39` 默认值：loopback、8888、"restconf"）。启动完成日志为 `lighty.io and RESTCONF-NETCONF started in ...`（24.1.0 `Main.java:117`；本地 25 同位置 `Main.java:117`），给定 `ModulesConfig` 默认模块超时 60 秒（本地 `lighty-applications/lighty-app-modules-config/.../ModulesConfig.java:27`）。
 
-**成本（含估算，待实测）**：
-- 时间：本次实测 POM 解析 `validate` 已用 **2:42**；`package -DskipTests` 还要下载运行期依赖（估算约 100–150 MB 压缩体积，见下）并编译/打包。按实测 ~1.05 MiB/s 估算下载 2–3 分钟、编译打包 1–3 分钟，**首建总计约 5–10 分钟**（估算，未实测；不含后续重启）。
-- 依赖体积：可用完整 RNC 镜像的 app layer 145.1 MiB（压缩，含 RNC 全部依赖）作为上界；本示例不含 AAA/BGP，估算压缩下载量 100–150 MiB、解压后 classpath 约 200–350 MiB（估算）。实际值需 `du -sh ~/.m2/repository` 与 `du -sh target/lib` 记录。
+**成本（2026-12-26 已实测，详见 §8.1）**：
+- 时间：`validate` 实测 **2:42**；完整 `package -Dmaven.test.skip=true` 实测 **3:02 min**（`ELAPSED=183.58s`，Maven 峰值 RSS 484,628 KB；含 sources/javadoc/assembly）。
+- 依赖体积：`~/.m2/repository` 3.2G → **3.4G**（约 +200 MB）；`target/lib/` **157 MB、339 个 jar**；`bin.zip` **142 MB**。
+- 运行期（`-Xmx768m`）：启动后 RSS **503–530 MB**、压测后 **566–570 MB**；启动时间 7.352/7.396/7.566 s（§8.2）。
 - 内存：Maven `validate` 峰值 RSS 约 215 MiB；编译阶段预计 300–500 MiB（`MAVEN_OPTS=-Xmx512m` 足够）；运行期用 `-Xmx768m` 起步（见 §4.5/§6）。**构建与运行不要同时进行**，否则 2 GiB 可用内存容易触发 swap。
 - 磁盘：865 GiB 可用，依赖缓存与解压产物约 0.5–1 GiB，无压力。
 
@@ -190,14 +193,14 @@ POM 依赖缩减为：
 
 ### 4.5 路径成本汇总（估算 vs 实测）
 
-| 路径 | 需要网络下载 | 预计首建时间 | 运行内存策略 | 备注 |
+| 路径 | 需要网络下载 | 首建时间 | 运行内存策略 | 备注 |
 |---|---|---|---|---|
-| A：示例单模块 | ~100–150 MiB（估算） | 实测 POM 解析 2:42；完整首建估 5–10 分钟 | `-Xmx768m` | 推荐；无代码改动，产出 zip+jar+lib |
-| B：RESTCONF-only | ~70–120 MiB（估算） | 估 4–8 分钟（估算） | `-Xmx512m~768m` | 最轻；需裁剪 Main/POM |
-| C：RNC 镜像 | 215.8 MiB（实测压缩大小） | 拉取约 3.5 分钟（估算）+ 解包 | 完整 RNC，更吃内存 | daemon 未运行，暂不可直接用 |
-| D：整仓构建 | 数百 MiB（估算） | 10 分钟以上（估算） | 高风险 | 不推荐 |
+| A：示例单模块 | **实测**：`~/.m2/repository` 3.2G→3.4G（约 +200 MB）；`lib/` 157 MB / 339 jar；`bin.zip` 142 MB | **实测 3:02 min**（`ELAPSED=183.58s`，Maven 峰值 RSS 484,628 KB）；此前 `validate` 2:42 | **实测** `-Xmx768m`：RSS 503–530 MB（启动后）、569–570 MB（压测后） | 已实测成功；无代码改动，产出 zip+jar+lib |
+| B：RESTCONF-only | ~70–120 MiB（估算，未测） | 未测（估算 4–8 分钟） | 未测 | 最轻；需裁剪 Main/POM |
+| C：RNC 镜像 | 215.8 MiB（实测压缩大小） | 未测（估算拉取约 3.5 分钟） | 未测；完整 RNC，更吃内存 | daemon 未运行，暂不可直接用 |
+| D：整仓构建 | 未测（数百 MiB 估算） | 未测（10 分钟以上估算） | 高风险 | 不推荐 |
 
-> 说明：以上"预计时间/体积"除明确标注"实测"外均为估算；下一步实测时用 `/usr/bin/time`、`du -sh` 记录实际值并回填本表。
+> 说明：路径 A 的实测值来自 2026-12-26 的执行记录（详见 §8）；路径 B/C/D 仍未实测，表中均标注"未测/估算"。
 
 ---
 
@@ -402,27 +405,133 @@ done
 - 用 `kill -TERM $PID`（触发 shutdown hook，日志会有 `... stopped in ...`）；确认 `ss -ltn | grep :8888` 为空。
 - 保留日志与指标文件在 `/root/netconf/bench/`（`env-before.txt`、`build.time.txt`、`build.log`、`run-a-*.log/*.heapinfo/*.nmt/*.ps/*.smaps`、`load.txt`、`run-a-*.log`），再把实测值回填本文档 §4.5 与第 7 节。
 
-### 6.7 结果记录模板（后续填）
+### 6.7 结果记录（2026-12-26 实测后回填）
 
-| 指标 | 路径 A（示例） | 路径 B（RESTCONF-only） | 备注 |
+| 指标 | 路径 A（示例，已实测） | 路径 B（RESTCONF-only） | 备注 |
 |---|---|---|---|
-| 首建 wall time / Maven 峰值 RSS | 待测 | 待测 | 已有 `validate` 基线 2:42 / 215 MiB |
-| 依赖下载体积 / `target/lib` 大小 | 待测 | 待测 | 估算见 §4.5 |
-| 启动 wall time（3 次中位数） | 待测 | 待测 | 同时记录 log `started in` |
-| 启动后 RSS / PSS / 堆 used & committed | 待测 | 待测 | `-Xmx768m` |
-| 压测后 RSS / PSS / 堆 used | 待测 | 待测 | 负载后 |
-| RESTCONF GET RPS / p50 / p95 / p99（c=1/4/8） | 待测 | 待测 | `/restconf/operations` 与 datastore GET |
-| 关闭时间 / 端口释放 | 待测 | 待测 | `stopped in` |
+| 首建 wall time / Maven 峰值 RSS | **3:02 min / 484,628 KB**（`mvn package -Dmaven.test.skip=true`） | 未测 | 此前 `validate` 基线 2:42 / 220,432 KB |
+| 依赖下载体积 / `target/lib` 大小 | `~/.m2` +约 200 MB；`lib/` 157 MB（339 jar）；`bin.zip` 142 MB | 未测 | `du -sh` 实测 |
+| 启动 wall time（3 次） | 应用日志 **7.352 / 7.396 / 7.566 s**（中位 7.396 s）；端口就绪 7.583 / 8.038 / 8.046 s（中位 8.038 s） | 未测 | `-Xmx768m`，见 §8.2 |
+| 启动后 RSS / PSS / 堆 used & committed | RSS 503,216 / 524,084 / 530,144 KB；PSS 501,259 / 521,799 / 528,039 KB；堆 used 68–80 MB / committed 256 MB | 未测 | 3 次启动后快照 |
+| 压测后 RSS / PSS / 堆 used | RSS 568,280–569,772 KB；PSS 566,355–567,920 KB；堆 used 142–158 MB / committed 256 MB | 未测 | 约 30–40 s RESTCONF 压测后 |
+| RESTCONF GET RPS / p50 / p95 / p99（c=1/4/8） | `/restconf/operations`：725.6 / 996.8 / 1083.6 rps（全 200）；datastore `topology=topology-netconf` c=4：282.1 rps | 未测 | 见 §8.3；Python 客户端 |
+| 关闭时间 / 端口释放 | `stopped in` 1.826 / 2.036 / 1.080 s；8888 端口释放 | 未测 | `ps`/`ss` 复核 |
 
 ---
 
 ## 7. 风险、未验证项与后续确认
 
-1. **本次没有执行构建、启动和压测**。§4.5 与 §6.7 中除 `validate` 的 2:42/215 MiB、tarball 446 KB、镜像 215.8 MiB、下载 1.05 MiB/s 外，全部是估算或待测；文档中已逐项标注。
-2. **内存是最大约束**：`free -m` 实测 available 仅约 1.98–2.16 GiB，swap 4 GiB 已用 3 GiB。运行 JVM 必须显式设 `-Xmx`（建议从 768m 起，失败降到 512m），并在压测时监控是否换页；构建与运行不要并行。
-3. **Maven 网络延迟明显**：仅 POM 解析就耗时 2:42（163.76 s）；完整构建的 jar 下载可能同样以分钟计。不要用 `raw.githubusercontent.com`（本次多次超时）；无关任务不要同时占用网络。
-4. **`settings.xml` 未配置**：24.1.0 release 构件的 `validate` 已成功，但未验证完整 `package`；如遇 repository/plugin 解析问题，按 README 放入 odlparent `settings.xml` 后重试，并把该变更记为环境差异。
+1. **第 1–7 节编写时（2026-12-25）没有执行构建、启动和压测**；2026-12-26 已执行路径 A 的完整构建、3 次启动、内存与 RESTCONF 吞吐实测（§8）。**路径 B/C/D、NETCONF 吞吐、-Xmx512m 下界、默认堆行为仍未测**；文档中均逐项标注。
+2. **内存是最大约束**：`free -m` 实测 available 约 1.98–2.16 GiB（调查时）到约 2.8 GiB（实测时），swap 4 GiB 已基本用满。实测路径 A 在 `-Xmx768m` 下 RSS 约 503–530 MB，运行本身在预算内；但构建与运行不要并行，且本次未测试默认堆（不设 `-Xmx`）。
+3. **Maven 网络延迟明显**：单模块 `validate` 实测 2:42（163.76 s），`package` 实测总耗时 3:02（183.58 s）；不要用 `raw.githubusercontent.com`（本次多次超时），用 codeload 下载源码；无关任务不要同时占用网络。
+4. **`settings.xml` 未配置**：24.1.0 release 构件的 `validate` 与完整 `package` 均在无 `~/.m2/settings.xml` 下成功（§3.3、§8.1）；但若后续构建 SNAPSHOT 或遇到 repository/plugin 解析问题，仍需按 README 放入 odlparent `settings.xml`。
 5. **版本边界**：工作区 `/root/netconf/reference/lighty` 是 `25.0.0-SNAPSHOT`（ODL Manganese 2026-09），不是 24.1.0（Chromium SR1）。本文档所有 24.1.0 结论来自 GitHub 24.1.0 tag tarball 与 Maven Central 24.1.0 构件；**不要将 25.0.0-SNAPSHOT 的数字混作 24.1.0 基线**。
 6. **容器路线未验证**：`docker info` 失败（daemon 未运行），未尝试启动 dockerd；镜像拉取/运行所需内存也未实测。若后续必须用官方镜像，需额外评估 dockerd 启动与 215.8 MiB（压缩）拉取成本。
 7. **厂商数字不可直接横比**：ONAP 数字来自容器化 SDNC 迁移（含 ONAP 业务负载）、SONiC 来自 ACL 下发、NETCONF testing 使用 JDK 8 与旧 i7；且多页无发布日期。本机实测应作为"同一硬件/同一 JDK/同一配置下的内部对照基线"，引用厂商数字时务必标注口径与 URL。
 8. **示例默认带 NETCONF/OpenAPI**：路径 A 的启动时间/内存包含这两个模块；若要"纯 controller + RESTCONF"基线，需执行路径 B，或至少在报告中说明路径 A 的包含项，避免误读为 lighty core 的裸开销。
+
+---
+
+## 8. 本机实测结果（2026-12-26，路径 A：24.1.0 RESTCONF-NETCONF 示例）
+
+> **口径声明**：本节全部为本机实测，不是厂商口径；§5 的厂商数字仍仅作参考。实测在 `/tmp` 下进行，工作区只写入了本文件。原始日志/输出保留在 `/tmp/lighty-build.log`、`/tmp/lighty-measure.txt`、`/tmp/lighty-runs2.txt`、`/tmp/lighty-run.log`、`/tmp/lighty-run1.log`、`/tmp/lighty-run2.log`（临时目录，可能随环境清理；关键输出已摘录在下面）。
+
+### 8.1 构建实测
+
+**命令**（在已解压的 24.1.0 tag 源码的示例模块目录执行）：
+
+```bash
+cd /tmp/lighty-24.1.0-src/lighty-24.1.0/lighty-examples/lighty-community-restconf-netconf-app
+MAVEN_OPTS="-Xmx512m -XX:MaxMetaspaceSize=256m" \
+timeout 480 /usr/bin/time -f "ELAPSED=%es MAXRSS=%MKB" \
+mvn -B -ntp -Dmaven.test.skip=true package > /tmp/lighty-build.log 2>&1
+```
+
+**实测输出（摘录）**：
+
+```
+[INFO] Building zip: .../target/lighty-community-restconf-netconf-app-24.1.0-bin.zip
+[INFO] BUILD SUCCESS
+[INFO] Total time:  03:02 min
+[INFO] Finished at: 2026-12-26T01:04:55+08:00
+ELAPSED=183.58s MAXRSS=484628KB
+```
+
+**产物与体积（实测）**：
+- `lighty-community-restconf-netconf-app-24.1.0-bin.zip`：**142 MB**；解压后 **157 MB**。
+- `target/lib/`：**157 MB、339 个 jar**；应用自身 jar 仅 12 KB（再次印证是 jar + `lib/` 而非 fat jar）。
+- `~/.m2/repository`：构建前 3.2G → 构建后 **3.4G**（约 +200 MB；含此前 `validate` 的缓存）。
+- 构建包含 `sources.jar`、`javadoc.jar` 与 assembly；未跑任何测试（`-Dmaven.test.skip=true`）。此前 `validate` 实测 2:42（`ELAPSED=163.76s`、`MAXRSS=220432KB`），`package` 总时长 3:02。
+
+**结论**：单模块构建可在 3 分钟级完成，Maven 峰值 RSS 约 473 MiB（484,628 KB），远未打满内存；与 §4.5 原估算（5–10 分钟）相比更快，原因是 `validate` 阶段已缓存了大部分 POM/插件，且本示例模块本身很小（主源码 1 个 `Main.java`）。
+
+### 8.2 启动时间与常驻内存（3 次，`-Xmx768m`）
+
+**运行方式**（每次在 `/tmp/lighty-run/lighty-community-restconf-netconf-app-24.1.0` 下执行，后台启动并轮询 `GET /restconf/operations` 直到 200；第 1 次加 NMT，后 2 次不加 NMT；均带 `-Dlog4j2.disable.jmx=true`）：
+
+```
+java -Xms256m -Xmx768m -XX:MaxMetaspaceSize=256m \
+     [-XX:NativeMemoryTracking=summary] -Dlog4j2.disable.jmx=true \
+     -jar lighty-community-restconf-netconf-app-24.1.0.jar
+```
+
+- 机器状态：Java 21.0.13.1、12 核、调查时 `available` 约 2.8 GiB（`free -m` 实测 2822–2882 MiB）；`-Xmx768m` 为上限。
+- 轮询口径："端口就绪"是从 `java` 进程启动到 `/restconf/operations` 返回 200 的 wall-clock；"应用 started in" 是日志 `Main.java:117` 的最终完成时间（它晚于 RESTCONF 端口就绪，因为之后还要启动 OpenAPI 与 NETCONF SBP）。
+
+| 运行 | NMT | 端口就绪 wall (s) | 应用 `started in` (日志) | Controller `started in` | RestConf `started in` | 启动后 RSS (KB) | 启动后 PSS (KB) | 堆 used / committed (KB) | 关闭 `stopped in` (s) |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 开 | 8.038 | **7.352 s** | 5.790 s | 682.0 ms | 503,216 | 501,259 | 68,155 / 262,144 | 1.826 |
+| 2 | 关 | 7.583 | **7.396 s** | 5.896 s | 666.4 ms | 524,084 | 521,799 | 77,814 / 262,144 | 2.036 |
+| 3 | 关 | 8.046 | **7.566 s** | 6.033 s | 645.7 ms | 530,144 | 528,039 | 80,006 / 262,144 | 1.080 |
+| **中位数** | — | **8.038** | **7.396 s** | **5.896 s** | **666.4 ms** | **524,084** | **521,799** | ~77,814 / 262,144 | **1.826** |
+
+**启动后 NMT 摘要（第 1 次，`jcmd <pid> VM.native_memory summary`）**：
+- Total: reserved=1,628,915 KB，committed=540,295 KB
+- Java Heap: reserved=786,432 KB（768 MB），committed=262,144 KB，peak=438,272 KB
+- Class: reserved=214,614 KB，committed=15,638 KB；classes #20,734
+- Metaspace: used=103,869 KB，committed=104,640 KB（`jcmd GC.heap_info` 显示 Metaspace used 103,869K / committed 104,640K，reserved 344,064K）
+- 进程 VSZ 8,742,276 KB（虚拟地址空间，不代表物理占用；看 RSS/PSS）。
+
+**压测后内存（同一进程）**：
+- 第 1 次（`/restconf/operations` 共 30 s + datastore 10 s 后）：RSS **569,772 KB**、PSS **567,920 KB**，堆 used 157,877 KB / committed 262,144 KB，Metaspace 107,133 KB。
+- 第 2 次（datastore GET c=4 10 s 后）：RSS **568,280 KB**、PSS **566,355 KB**，堆 used 141,795 KB / committed 262,144 KB。
+- 实测结论：`-Xmx768m` 下启动后物理内存约 **500–530 MB**，压测后约 **566–570 MB**；堆 committed 只到 256 MB（G1 以 `-Xms256m` 起步，未扩到 768 MB 上限），Metaspace 约 105 MB。**未测试 `-Xmx512m` 下界或默认堆**，因此 768m 是"已验证可运行"的值，不是最小可行值。
+
+### 8.3 RESTCONF 吞吐实测
+
+**客户端**：Python 3.10 + `requests 2.32.3`（导入时有 urllib3 版本警告，实测请求正常）；每线程一个 `requests.Session`（keep-alive），目标每档 10 秒、localhost 回环、无认证；脚本即 §6.5 的 `/tmp/lighty-bench/load.py`。
+
+**实测结果（同一实例、第 1 次运行；所有请求均为 HTTP 200）**：
+
+| 端点 | 并发 | 实测请求数 | 实际 wall | 吞吐 | p50 | p95 | p99 |
+|---|---|---|---|---|---|---|---|
+| `GET /restconf/operations` | 1 | 7,256 | 10.00 s | **725.6 rps** | 1.2 ms | 2.3 ms | 2.7 ms |
+| `GET /restconf/operations` | 4 | 9,970 | 10.00 s | **996.8 rps** | 3.4 ms | 8.7 ms | 12.2 ms |
+| `GET /restconf/operations` | 8 | 10,841 | 10.00 s | **1083.6 rps** | 6.2 ms | 16.7 ms | 23.4 ms |
+| `GET /restconf/data/network-topology:network-topology/topology=topology-netconf` | 4 | 3,566 | 12.64 s（目标窗口 10 s，实际 wall 更长） | **282.1 rps** | 5.1 ms | 15.0 ms | 21.5 ms |
+
+**端点探测（单次 curl，实测）**：
+- `GET /restconf/operations` → 200，0.0057 s
+- `GET /restconf/data/network-topology:network-topology` → 200，0.0504 s
+- `GET /restconf/data/network-topology:network-topology?content=nonconfig` → 200，0.0040 s
+- `GET /restconf/data/network-topology:network-topology/topology=topology-netconf` → 200，0.0055 s
+- `GET /restconf/data/network-topology:network-topology?content=config` → **409**（该参数值在此示例中不是有效数据端点；最初按 README 的 `?content=config` 试测得到 3512 个 409 / 284.1 rps，后改用 `content=nonconfig`、无参数与 `topology=topology-netconf` 得到 200；此为端点语义，不是服务故障）。
+
+**NETCONF 吞吐：未测**。原因：本机没有 NETCONF 模拟器/设备；示例启动日志确认 `LightyModule NetconfTopologyPlugin started.`（`/tmp/lighty-run.log` 第 216 行），RESTCONF 的 `topology=topology-netconf` 端点也可读写（200），但没有南向 NETCONF 会话可压测。若要测 NETCONF，需要另起 lighty-netconf-simulator 或连接设备并挂载 topology-netconf 节点，超出本次时间盒。
+
+**解读与限制**：
+- `/restconf/operations` 是轻量级 RPC 列表接口，1083.6 rps 是"RESTCONF 框架能多快返回一个简单 GET"的量级，**不代表 datastore 数据面吞吐**；datastore GET 在 c=4 下为 282.1 rps。
+- 客户端是单机 Python 线程 + requests，客户端本身可能先于服务端成为瓶颈（尤其 c=8 时 p50 升至 6.2 ms）；所有请求走回环、无 TLS、无认证，未做 JVM/OS 调优。该数字适合做**同一机器、同一客户端下的相对基线**，不能直接与 §5 厂商数字（不同硬件、协议、负载）对比。
+- 该实例包含 Controller + Jetty RESTCONF + OpenAPI + NETCONF SBP；不是 RESTCONF-only，也不含 AAA。
+- 第 1 次 datastore 压测 wall 为 12.64 s（目标 10 s），可能是 Python 客户端线程调度/长尾连接导致；已如实记录实际 wall 与请求数，未额外剔除慢请求（未采集 max 延迟）。
+
+### 8.4 失败、告警与时间盒
+
+- **失败**：无阻塞性失败。构建、3 次启动（含 2 次重启）、RESTCONF 探测与压测、SIGTERM 关闭均成功；结束时 `ps` 无残留 lighty Java 进程，`ss -ltn` 显示 8888 端口空闲（实测）。
+- **非致命告警**（日志可见，不影响启动）：
+  - 启动期 2 条 `WARN DatastoreContext ... Cannot find policy , will stick with normal`（`/tmp/lighty-run.log:45,106`）；
+  - Jersey 2 条 `WARNING: A provider ... does not implement any provider interfaces ... will be ignored`（`/tmp/lighty-run.log:191,203`）；
+  - 关闭期出现 `ERROR ... ClientIdentifier ... TerminatedException ... has been poisoned`（`/tmp/lighty-run.log:326`），但随后 `Lighty.io and RESTCONF-NETCONF stopped in` 正常打印，进程正常退出。
+- **时间盒**：从 2026-12-26 01:01 开始构建（01:04:55 构建完成，3:02 min），随后两轮运行约 2–3 分钟，整体在 15 分钟时间盒内；由于时间盒限制，**未执行路径 B（RESTCONF-only）、C（容器镜像）、D（整仓构建）以及 NETCONF 吞吐**。
+- **本机环境变化**：实测开始前 `free -m` 显示 available 2822 MiB、swap 4095 MiB 已用满；运行结束后 available 约 2882 MiB。本次 `-Xmx768m` 运行没有出现 OOM，但机器换页压力本已较高，后续复测需避免其它任务并行。
+- **可复现命令**：§6.2–§6.6 的命令与本次实际执行一致（本次未生成 `env-before.txt` 等文件到 `/root/netconf/bench/`，而是直接运行并保留 `/tmp` 日志）；复测时建议按 §6 归档日志，便于长期对比。

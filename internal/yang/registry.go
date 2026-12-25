@@ -5,35 +5,38 @@
 // Ownership: internal/yang is the only package that may construct or mutate
 // schema nodes during compilation. After Load returns, *model.Schema is
 // treated as immutable by every other package.
-//
-// Status: foundation stub. Parsing and compilation are implemented in the
-// subsequent YANG milestone; see docs/ARCH.md.
 package yang
 
 import (
 	"errors"
+	"sort"
 
 	"lighty-go/internal/api"
 	"lighty-go/internal/model"
 )
 
-// ErrNotImplemented is returned by foundation stubs.
+// ErrNotImplemented is kept for source compatibility with the foundation
+// skeleton; Load no longer returns it.
 var ErrNotImplemented = errors.New("yang: not implemented (foundation stub)")
 
 // Registry holds the compiled schema of loaded YANG modules.
 type Registry struct {
-	schema *model.Schema
+	schema     *model.Schema
+	extensions map[model.QName]*Extension
 }
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{schema: &model.Schema{
-		ModuleIndex:       map[string]*model.Module{},
-		DataIndex:         map[model.QName]*model.SchemaNode{},
-		RPCIndex:          map[model.QName]*model.SchemaNode{},
-		NotificationIndex: map[model.QName]*model.SchemaNode{},
-		IdentityIndex:     map[model.QName]*model.Identity{},
-	}}
+	return &Registry{
+		extensions: map[model.QName]*Extension{},
+		schema: &model.Schema{
+			ModuleIndex:       map[string]*model.Module{},
+			DataIndex:         map[model.QName]*model.SchemaNode{},
+			RPCIndex:          map[model.QName]*model.SchemaNode{},
+			NotificationIndex: map[model.QName]*model.SchemaNode{},
+			IdentityIndex:     map[model.QName]*model.Identity{},
+		},
+	}
 }
 
 var _ api.SchemaProvider = (*Registry)(nil)
@@ -41,6 +44,33 @@ var _ api.SchemaProvider = (*Registry)(nil)
 // Schema returns the compiled schema. The returned value is immutable once
 // Load succeeds.
 func (r *Registry) Schema() *model.Schema { return r.schema }
+
+// Extension returns the declared extension with QName q, or nil.
+func (r *Registry) Extension(q model.QName) *Extension {
+	if r == nil {
+		return nil
+	}
+	return r.extensions[q]
+}
+
+// Extensions returns all declared extensions sorted by QName.
+func (r *Registry) Extensions() []*Extension {
+	if r == nil || len(r.extensions) == 0 {
+		return nil
+	}
+	out := make([]*Extension, 0, len(r.extensions))
+	for _, e := range r.extensions {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i].QName, out[j].QName
+		if a.Module != b.Module {
+			return a.Module < b.Module
+		}
+		return a.Name < b.Name
+	})
+	return out
+}
 
 // Load loads the embedded model set (models/std + models/examples) plus every
 // *.yang file found (recursively) in dirs, resolves imports and revisions,
@@ -62,14 +92,49 @@ func (r *Registry) Schema() *model.Schema { return r.schema }
 // declared feature name sorted (MVP does not prune by if-feature); compile
 // ordered-by into SchemaNode.OrderedBy; normalize SchemaNode.Default/
 // HasDefault/Defaults to canonical lexical values via
-// internal/value.ParseDefault(schema, t, moduleName, prefixes, lexical),
-// where prefixes is the module's YANG prefix->module map (own prefix plus
-// imports). Thus `default ethernet` and `default exsys:ethernet` both become
-// "example-system:ethernet" and `default if:eth` resolves the import prefix;
-// accept and structurally retain P1 statements used by embedded models
-// (action, feature, must, when, anydata, leaf-list/choice default,
-// require-instance false, unique, ordered-by, relative and absolute augment);
-// tolerate unknown extensions. internal/yang may import internal/value.
-//
-// TODO(YANG milestone): implement. The stub keeps the signature stable.
-func (r *Registry) Load(dirs ...string) error { return ErrNotImplemented }
+// internal/value.ParseDefault(schema, t, moduleName, prefixes, lexical).
+func (r *Registry) Load(dirs ...string) error {
+	units, err := loadEmbeddedUnits()
+	if err != nil {
+		return err
+	}
+	dirUnits, err := loadDirUnits(dirs)
+	if err != nil {
+		return err
+	}
+	units = append(units, dirUnits...)
+	mods, subs, err := buildCandidates(units)
+	if err != nil {
+		return err
+	}
+	active, subsFor, err := selectActive(mods, subs)
+	if err != nil {
+		return err
+	}
+	c := newCompiler()
+	if err := c.buildModules(active, subsFor); err != nil {
+		return err
+	}
+	if err := c.buildBaseTrees(); err != nil {
+		return err
+	}
+	if err := c.applyAugments(); err != nil {
+		return err
+	}
+	if err := c.buildIndexes(); err != nil {
+		return err
+	}
+	if err := c.resolveLeafRefs(); err != nil {
+		return err
+	}
+	if err := c.normalizeDefaults(); err != nil {
+		return err
+	}
+	if err := c.validateSemantics(); err != nil {
+		return err
+	}
+	c.computeModuleSetID()
+	r.schema = c.schema
+	r.extensions = c.extensions
+	return nil
+}

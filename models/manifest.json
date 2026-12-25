@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "name": "example-augment",
+      "revision": "2026-12-25",
+      "namespace": "urn:example:yang:example-augment",
+      "path": "examples/example-augment@2026-12-25.yang",
+      "source": "lighty-go models/examples/example-augment@2026-12-25.yang",
+      "sha256": "8e0b7ff0c544081775aa25396317af5bc3fb7b9b5b86bc03f9ae64f2e5b4ba73",
+      "deps": [
+        {
+          "name": "example-system",
+          "revision": "2026-12-25"
+        }
+      ]
+    },
+    {
+      "name": "example-device",
+      "revision": "2026-12-25",
+      "namespace": "urn:example:yang:example-device",
+      "path": "examples/example-device@2026-12-25.yang",
+      "source": "lighty-go models/examples/example-device@2026-12-25.yang",
+      "sha256": "c5c1b0e660ebe3d78a2d4eff8863abf299f0c5832bdf47557b595f8f9cb3f81b",
+      "deps": []
+    },
+    {
+      "name": "example-system",
+      "revision": "2026-12-25",
+      "namespace": "urn:example:yang:example-system",
+      "path": "examples/example-system@2026-12-25.yang",
+      "source": "lighty-go models/examples/example-system@2026-12-25.yang",
+      "sha256": "08c65b3890136f20a8d6218bcca48ebc915f0f5992bb3c65af038fe3870039f0",
+      "deps": []
+    },
+    {
+      "name": "iana-if-type",
+      "revision": "2023-01-26",
+      "namespace": "urn:ietf:params:xml:ns:yang:iana-if-type",
+      "path": "std/iana-if-type@2023-01-26.yang",
+      "source": "IANA ifType registry; YangModels/yang standard/iana/iana-if-type@2023-01-26.yang",
+      "sha256": "31f0043ca6250150876d0b3dd4df12d11e2356e7ab095b330a13d673c141643f",
+      "deps": [
+        {
+          "name": "ietf-interfaces"
+        }
+      ]
+    },
+    {
+      "name": "ietf-datastores",
+      "revision": "2018-02-14",
+      "namespace": "urn:ietf:params:xml:ns:yang:ietf-datastores",
+      "path": "std/ietf-datastores@2018-02-14.yang",
+      "source": "RFC 8342; YangModels/yang standard/ietf/RFC/ietf-datastores@2018-02-14.yang",
+      "sha256": "eccd84d4c4831e787b808e0da154aef6b999e81f4380c3272190baf34a9529ce",
+      "deps": []
+    },
+    {
+      "name": "ietf-inet-types",
+      "revision": "2013-07-15",
+      "namespace": "urn:ietf:params:xml:ns:yang:ietf-inet-types",
+      "path": "std/ietf-inet-types@2013-07-15.yang",
+      "source": "RFC 6991; YangModels/yang standard/ietf/RFC/ietf-inet-types@2013-07-15.yang",
+      "sha256": "12d98b0143a5ca5095b36420f9ebc1ffa61cfd2eaa850080244cadf01b86ddf9",
+      "deps": []
+    },
+    {
+      "name": "ietf-interfaces",
+      "revision": "2018-02-20",
+      "namespace": "urn:ietf:params:xml:ns:yang:ietf-interfaces",
+      "path": "std/ietf-interfaces@2018-02-20.yang",
+      "source": "RFC 8343; YangModels/yang standard/ietf/RFC/ietf-interfaces@2018-02-20.yang",
+      "sha256": "f6faea9938f0341ed48fda93dba9a69aa32ee7142c463342efec3d38f4eb3621",
+      "deps": [
+        {
+          "name": "ietf-yang-types"
+        }
+      ]
+    },
+    {
+      "name": "ietf-ip",
+      "revision": "2018-02-22",
+      "namespace": "urn:ietf:params:xml:ns:yang:ietf-ip",
+      "path": "std/ietf-ip@2018-02-22.yang",
+      "source": "RFC 8344; YangModels/yang standard/ietf/RFC/ietf-ip@2018-02-22.yang",
+      "sha256": "b624c84a66c128ae69ab107a5179ca8e20e693fb57dbe5cb56c3db2ebb18c894",
+      "deps": [
+        {
+          "name": "ietf-interfaces"
+        },
+        {
+          "name": "ietf-inet-types"
+        },
+        {
+          "name": "ietf-yang-types"
+        }
+      ]
+    },
+    {
+      "name": "ietf-netconf",
+      "revision": "2011-06-01",
+      "namespace": "urn:ietf:params:xml:ns:netconf:base:1.0",
+      "path": "std/ietf-netconf@2011-06-01.yang",
+      "source": "RFC 6241; YangModels/yang standard/ietf/RFC/ietf-netconf@2011-06-01.yang",
+      "sha256": "6c1d0b39e789b53ea13b7ea6703c2dcb199157a7b011ce30af4ca61b8ba9b13f",
+      "deps": [
+        {
+          "name": "ietf-inet-types"
+        }
+      ]
+    },
+    {
+      "name": "ietf-netconf-monitoring",
+      "revision": "2010-10-04",
+      "namespace": "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring",
+      "path": "std/ietf-netconf-monitoring@2010-10-04.yang",
+      "source": "RFC 6022; YangModels/yang standard/ietf/RFC/ietf-netconf-monitoring@2010-10-04.yang",
+      "sha256": "110adc0ec5636abd2b05b4f96f7c2f5a0910557bb27a32ec5d1125db03cb2c20",
+      "deps": [
+        {
+          "name": "ietf-yang-types"
+        },
+        {
+          "name": "ietf-inet-types"
+        }
+      ]
+    },
+    {
+      "name": "ietf-restconf",
+      "revision": "2017-01-26",
+      "namespace": "urn:ietf:params:xml:ns:yang:ietf-restconf",
+      "path": "std/ietf-restconf@2017-01-26.yang",
+      "source": "RFC 8040; YangModels/yang standard/ietf/RFC/ietf-restconf@2017-01-26.yang",
+      "sha256": "e757021148926cc9b39b593598a2bd8f212423c68ea1cbb1ed1b65532d091297",
+      "deps": []
+    },
+    {
+      "name": "ietf-yang-library",
+      "revision": "2019-01-04",
+      "namespace": "urn:ietf:params:xml:ns:yang:ietf-yang-library",
+      "path": "std/ietf-yang-library@2019-01-04.yang",
+      "source": "RFC 8525; YangModels/yang standard/ietf/RFC/ietf-yang-library@2019-01-04.yang",
+      "sha256": "cb35aaeb74084c2f1857bbfb9f6c28e26c1641da618eb83b5b55275f63ef1119",
+      "deps": [
+        {
+          "name": "ietf-yang-types"
+        },
+        {
+          "name": "ietf-inet-types"
+        },
+        {
+          "name": "ietf-datastores"
+        }
+      ]
+    },
+    {
+      "name": "ietf-yang-types",
+      "revision": "2013-07-15",
+      "namespace": "urn:ietf:params:xml:ns:yang:ietf-yang-types",
+      "path": "std/ietf-yang-types@2013-07-15.yang",
+      "source": "RFC 6991; YangModels/yang standard/ietf/RFC/ietf-yang-types@2013-07-15.yang",
+      "sha256": "a04cdcc875764a76e89b7a0200c6b9d800b10713978093acda7840c7c2907c3f",
+      "deps": []
+    }
+  ]
+}

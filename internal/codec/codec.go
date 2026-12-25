@@ -4,76 +4,341 @@
 // handling, union selection, default handling and the RFC 8040 error document.
 // It implements api.Codec.
 //
-// Scalar handling MUST delegate to internal/value (Parse/ParseJSON/Validate);
+// Scalar handling is delegated to internal/value (Parse/ParseJSON/Validate);
 // this package never reimplements type rules. NETCONF edit operation
 // attributes are decoded only when api.DecodeOptions.EditAttrs is set.
-//
-// Status: foundation stub.
 package codec
 
 import (
-	"errors"
 	"io"
+	"sort"
+	"sync"
 
 	"lighty-go/internal/api"
 	"lighty-go/internal/model"
 )
 
-// ErrNotImplemented is returned by foundation stubs.
-var ErrNotImplemented = errors.New("codec: not implemented (foundation stub)")
-
 // Codec encodes and decodes documents against a compiled schema. It is safe
-// for concurrent use.
+// for concurrent use: all caches are immutable after New.
 type Codec struct {
-	schema *model.Schema
+	schema    *model.Schema
+	modByName map[string]*model.Module
+	modByNS   map[string]*model.Module
 }
 
 // New returns a Codec bound to schema.
-func New(schema *model.Schema) *Codec { return &Codec{schema: schema} }
+func New(schema *model.Schema) *Codec {
+	c := &Codec{schema: schema}
+	if schema == nil {
+		return c
+	}
+	c.modByName = make(map[string]*model.Module, len(schema.Modules)+len(schema.ModuleIndex))
+	for _, m := range schema.Modules {
+		if m != nil {
+			c.modByName[m.Name] = m
+		}
+	}
+	extra := make([]string, 0)
+	for name, m := range schema.ModuleIndex {
+		if m == nil {
+			continue
+		}
+		if _, ok := c.modByName[name]; !ok {
+			extra = append(extra, name)
+		}
+		c.modByName[name] = m
+	}
+	sort.Strings(extra)
+	c.modByNS = make(map[string]*model.Module, len(c.modByName))
+	for _, m := range schema.Modules {
+		if m != nil && m.Namespace != "" {
+			if _, ok := c.modByNS[m.Namespace]; !ok {
+				c.modByNS[m.Namespace] = m
+			}
+		}
+	}
+	for _, name := range extra {
+		m := c.modByName[name]
+		if m != nil && m.Namespace != "" {
+			if _, ok := c.modByNS[m.Namespace]; !ok {
+				c.modByNS[m.Namespace] = m
+			}
+		}
+	}
+	return c
+}
 
 var _ api.Codec = (*Codec)(nil)
 
-// DecodeTree decodes a data document into a tree.
-func (c *Codec) DecodeTree(data []byte, enc model.Encoding, opts api.DecodeOptions) (*model.Tree, error) {
-	return nil, ErrNotImplemented
+func (c *Codec) requireSchema() *model.Error {
+	if c == nil || c.schema == nil {
+		return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+			"codec: a compiled schema is required")
+	}
+	return nil
 }
 
-// EncodeTree encodes tree as a data document.
-func (c *Codec) EncodeTree(tree *model.Tree, enc model.Encoding, opts api.EncodeOptions) ([]byte, error) {
-	return nil, ErrNotImplemented
+var encodeBufPool = sync.Pool{
+	New: func() any { return make([]byte, 0, 1024) },
+}
+
+const maxPooledCap = 1 << 20
+
+func getEncodeBuf() []byte {
+	if v := encodeBufPool.Get(); v != nil {
+		return v.([]byte)[:0]
+	}
+	return make([]byte, 0, 1024)
+}
+
+func putEncodeBuf(b []byte) {
+	if cap(b) > maxPooledCap {
+		return
+	}
+	encodeBufPool.Put(b[:0])
+}
+
+// DecodeTree decodes a complete data document into a tree.
+func (c *Codec) DecodeTree(data []byte, enc model.Encoding, opts api.DecodeOptions) (*model.Tree, error) {
+	if err := c.requireSchema(); err != nil {
+		return nil, err
+	}
+	switch enc {
+	case model.EncodingXML:
+		t, err := decodeTreeXML(c, data, opts)
+		if err != nil {
+			return nil, err
+		}
+		return t, nil
+	case model.EncodingJSON:
+		t, err := decodeTreeJSON(c, data, opts)
+		if err != nil {
+			return nil, err
+		}
+		return t, nil
+	default:
+		return nil, unsupportedEncoding(enc)
+	}
 }
 
 // DecodeNode decodes a document rooted at def.
 func (c *Codec) DecodeNode(data []byte, enc model.Encoding, def *model.SchemaNode, opts api.DecodeOptions) (*model.Node, error) {
-	return nil, ErrNotImplemented
+	if err := c.requireSchema(); err != nil {
+		return nil, err
+	}
+	if def == nil {
+		return nil, model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+			"codec: decode node requires a non-nil schema node")
+	}
+	switch enc {
+	case model.EncodingXML:
+		n, err := decodeNodeXML(c, data, def, opts)
+		if err != nil {
+			return nil, err
+		}
+		return n, nil
+	case model.EncodingJSON:
+		n, err := decodeNodeJSON(c, data, def, opts)
+		if err != nil {
+			return nil, err
+		}
+		return n, nil
+	default:
+		return nil, unsupportedEncoding(enc)
+	}
 }
 
-// EncodeNode encodes node as a standalone document.
-func (c *Codec) EncodeNode(node *model.Node, enc model.Encoding, opts api.EncodeOptions) ([]byte, error) {
-	return nil, ErrNotImplemented
-}
-
-// EncodeErrors encodes errs as an RFC 8040 error document.
-func (c *Codec) EncodeErrors(errs []*model.Error, enc model.Encoding) ([]byte, error) {
-	return nil, ErrNotImplemented
+// EncodeTree encodes tree as a data document.
+func (c *Codec) EncodeTree(tree *model.Tree, enc model.Encoding, opts api.EncodeOptions) ([]byte, error) {
+	if err := c.requireSchema(); err != nil {
+		return nil, err
+	}
+	buf := getEncodeBuf()
+	out, err := c.AppendTree(buf, tree, enc, opts)
+	if err != nil {
+		putEncodeBuf(out)
+		return nil, err
+	}
+	res := make([]byte, len(out))
+	copy(res, out)
+	putEncodeBuf(out)
+	return res, nil
 }
 
 // AppendTree appends the encoded tree document to dst.
 func (c *Codec) AppendTree(dst []byte, tree *model.Tree, enc model.Encoding, opts api.EncodeOptions) ([]byte, error) {
-	return nil, ErrNotImplemented
+	if err := c.requireSchema(); err != nil {
+		return dst, err
+	}
+	if err := validateEncodeOptions(opts); err != nil {
+		return dst, err
+	}
+	if tree == nil || tree.Root == nil {
+		return dst, model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+			"codec: cannot encode a nil tree or root")
+	}
+	orig := len(dst)
+	var out []byte
+	var err *model.Error
+	switch enc {
+	case model.EncodingXML:
+		e := xmlEncoder{c: c, buf: dst, opts: opts, content: opts.Content}
+		err = e.encodeTree(tree)
+		out = e.buf
+	case model.EncodingJSON:
+		e := jsonEncoder{c: c, buf: dst, opts: opts, content: opts.Content}
+		err = e.encodeTree(tree)
+		out = e.buf
+	default:
+		return dst, unsupportedEncoding(enc)
+	}
+	if err != nil {
+		if len(out) >= orig {
+			return out[:orig], err
+		}
+		return dst, err
+	}
+	return out, nil
+}
+
+// EncodeNode encodes node as a standalone document.
+func (c *Codec) EncodeNode(node *model.Node, enc model.Encoding, opts api.EncodeOptions) ([]byte, error) {
+	if err := c.requireSchema(); err != nil {
+		return nil, err
+	}
+	buf := getEncodeBuf()
+	out, err := c.AppendNode(buf, node, enc, opts)
+	if err != nil {
+		putEncodeBuf(out)
+		return nil, err
+	}
+	res := make([]byte, len(out))
+	copy(res, out)
+	putEncodeBuf(out)
+	return res, nil
 }
 
 // AppendNode appends the encoded node document to dst.
 func (c *Codec) AppendNode(dst []byte, node *model.Node, enc model.Encoding, opts api.EncodeOptions) ([]byte, error) {
-	return nil, ErrNotImplemented
+	if err := c.requireSchema(); err != nil {
+		return dst, err
+	}
+	if err := validateEncodeOptions(opts); err != nil {
+		return dst, err
+	}
+	if node == nil {
+		return dst, model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+			"codec: cannot encode a nil node")
+	}
+	orig := len(dst)
+	var out []byte
+	var err *model.Error
+	switch enc {
+	case model.EncodingXML:
+		e := xmlEncoder{c: c, buf: dst, opts: opts, content: opts.Content}
+		err = e.encodeNode(node)
+		out = e.buf
+	case model.EncodingJSON:
+		e := jsonEncoder{c: c, buf: dst, opts: opts, content: opts.Content}
+		err = e.encodeNode(node)
+		out = e.buf
+	default:
+		return dst, unsupportedEncoding(enc)
+	}
+	if err != nil {
+		if len(out) >= orig {
+			return out[:orig], err
+		}
+		return dst, err
+	}
+	return out, nil
 }
 
 // EncodeTreeTo writes the encoded tree document to w.
 func (c *Codec) EncodeTreeTo(w io.Writer, tree *model.Tree, enc model.Encoding, opts api.EncodeOptions) error {
-	return ErrNotImplemented
+	if w == nil {
+		return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+			"codec: EncodeTreeTo requires a non-nil writer")
+	}
+	buf := getEncodeBuf()
+	out, err := c.AppendTree(buf, tree, enc, opts)
+	if err != nil {
+		putEncodeBuf(out)
+		return err
+	}
+	werr := writeAll(w, out)
+	putEncodeBuf(out)
+	if werr != nil {
+		return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+			"codec: writing encoded tree failed").WithCause(werr)
+	}
+	return nil
 }
 
 // EncodeNodeTo writes the encoded node document to w.
 func (c *Codec) EncodeNodeTo(w io.Writer, node *model.Node, enc model.Encoding, opts api.EncodeOptions) error {
-	return ErrNotImplemented
+	if w == nil {
+		return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+			"codec: EncodeNodeTo requires a non-nil writer")
+	}
+	buf := getEncodeBuf()
+	out, err := c.AppendNode(buf, node, enc, opts)
+	if err != nil {
+		putEncodeBuf(out)
+		return err
+	}
+	werr := writeAll(w, out)
+	putEncodeBuf(out)
+	if werr != nil {
+		return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+			"codec: writing encoded node failed").WithCause(werr)
+	}
+	return nil
+}
+
+func writeAll(w io.Writer, b []byte) error {
+	for len(b) > 0 {
+		n, err := w.Write(b)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+// EncodeErrors encodes errs as an RFC 8040 error document.
+func (c *Codec) EncodeErrors(errs []*model.Error, enc model.Encoding) ([]byte, error) {
+	buf := getEncodeBuf()
+	var out []byte
+	var err *model.Error
+	switch enc {
+	case model.EncodingXML:
+		out, err = encodeErrorsXML(buf, errs)
+	case model.EncodingJSON:
+		out, err = encodeErrorsJSON(buf, errs)
+	default:
+		putEncodeBuf(buf)
+		return nil, unsupportedEncoding(enc)
+	}
+	if err != nil {
+		putEncodeBuf(out)
+		return nil, err
+	}
+	res := make([]byte, len(out))
+	copy(res, out)
+	putEncodeBuf(out)
+	return res, nil
+}
+
+func sortedInfoKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

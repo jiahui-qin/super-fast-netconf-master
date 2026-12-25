@@ -1,0 +1,110 @@
+module example-device {
+  yang-version 1.1;
+  namespace "urn:example:yang:example-device";
+  prefix exdev;
+
+  organization "lighty-go";
+  description
+    "Compact example device model for SDK and CLI walkthroughs.
+     Self-contained (no imports): typedef, identity/identityref, list with
+     key, leaf, leaf-list, choice/case and rpc.";
+
+  revision 2026-12-25 {
+    description "Initial revision.";
+  }
+
+  typedef device-name {
+    type string {
+      length "1..32";
+      pattern "[a-zA-Z][a-zA-Z0-9_-]*";
+    }
+    description "A device name (1..32 characters).";
+  }
+
+  identity device-role;
+  identity router {
+    base device-role;
+  }
+  identity switch {
+    base device-role;
+  }
+
+  container devices {
+    description "Managed devices.";
+
+    leaf-list tag {
+      type string {
+        length "1..32";
+      }
+      ordered-by user;
+      description "Global device tags.";
+    }
+
+    list device {
+      key "name";
+      max-elements 32;
+      description "A managed device.";
+
+      leaf name {
+        type device-name;
+        description "Device name (list key).";
+      }
+
+      leaf role {
+        type identityref {
+          base device-role;
+        }
+        default router;
+        description "Device role.";
+      }
+
+      leaf enabled {
+        type boolean;
+        default true;
+        description "Administrative enable flag.";
+      }
+
+      leaf location {
+        type string;
+        description "Physical location.";
+      }
+
+      choice management {
+        description "How the device is managed.";
+        case in-band {
+          leaf management-address {
+            type string {
+              length "1..64";
+            }
+            description "In-band management address.";
+          }
+        }
+        case out-of-band {
+          leaf console-port {
+            type uint16 {
+              range "1..65535";
+            }
+            description "Out-of-band console port.";
+          }
+        }
+      }
+    }
+  }
+
+  rpc reboot-device {
+    description "Reboot a configured device.";
+    input {
+      leaf name {
+        type leafref {
+          path "/exdev:devices/exdev:device/exdev:name";
+        }
+        mandatory true;
+      }
+    }
+    output {
+      leaf result {
+        type string;
+      }
+    }
+  }
+}

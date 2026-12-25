@@ -1,15 +1,8 @@
-// Package server owns runtime assembly and lifecycle. It also provides the
-// concrete runtime services shared by the protocol packages:
-//   - EventBus (api.Notifier): in-process event fan-out (P1 notifications);
-//   - RPCRegistry (api.RPCService): RPC/action registration and invocation,
-//     plus built-in example-system handlers;
-//   - StateProvider (api.StateProvider): synthesized state data derived from
-//     the schema (M4 wiring);
-//   - the static password Authenticator and the final wiring of all packages.
-//
-// Status: foundation. EventBus, RPCRegistry and built-in example handlers are
-// implemented and tested here; Runtime.New/Start/Close wiring is a stub until
-// the component modules land (docs/ARCH.md §2.3).
+// Runtime services shared by the protocol packages live in this package:
+// EventBus (api.Notifier, events.go), RPCRegistry and built-in example handlers
+// (api.RPCService, rpc.go), the synthesized StateProvider (state.go), the
+// static password authenticator (auth.go) and the assembly/lifecycle wiring
+// (runtime.go).
 package server
 
 import (

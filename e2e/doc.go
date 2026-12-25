@@ -1,7 +1,5 @@
-//go:build e2e
-
-// Package e2e holds lighty-go's black-box end-to-end tests. Files in this
-// directory are gated behind the "e2e" build tag so the default `go test ./...`
+// Package e2e holds lighty-go's black-box end-to-end tests. All *_test.go
+// files are gated behind the "e2e" build tag so the default `go test ./...`
 // gate stays fast and deterministic; run them with:
 //
 //	go test -tags=e2e ./e2e/...

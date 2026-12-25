@@ -1,11 +1,13 @@
 // Command lighty is the single-binary CLI of lighty-go.
 //
-// Fixed CLI contract (see docs/ARCH.md):
+// Fixed CLI contract (docs/ARCH.md §11):
 //
 //	lighty serve --models <dir> --netconf-addr 127.0.0.1:8300 \
-//	    --restconf-addr 127.0.0.1:8181 --username admin --password admin
-//	    Prints exactly "LIGHTY READY" to stdout once both servers are
-//	    listening, then blocks until SIGINT/SIGTERM and shuts down gracefully.
+//	    --restconf-addr 127.0.0.1:8181 --username admin --password admin \
+//	    [--host-key <pem>]
+//	    Loads the embedded models plus <dir>, starts NETCONF and RESTCONF,
+//	    prints exactly "LIGHTY READY" to stdout once both listeners are
+//	    ready, then blocks until SIGINT/SIGTERM and shuts down gracefully.
 //	lighty yang validate --models <dir>
 //	    Loads and compiles the embedded models plus <dir>; prints
 //	    "OK modules=<n> module-set-id=<id>" to stdout, exit 0, or diagnostics
@@ -26,7 +28,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"lighty-go/internal/yang"
 	"lighty-go/pkg/lighty"
@@ -37,6 +38,31 @@ const usageText = `usage:
   lighty yang validate --models <dir>
   lighty version
 `
+
+// Test seams. Production uses the real SDK and YANG registry; tests replace
+// these to check the CLI contract without binding sockets or parsing YANG.
+var (
+	startController = func(ctx context.Context, cfg lighty.Config) (nodeController, error) {
+		return lighty.StartContext(ctx, cfg)
+	}
+	loadModels = func(dirs ...string) (modules int, moduleSetID string, err error) {
+		reg := yang.NewRegistry()
+		if err := reg.Load(dirs...); err != nil {
+			return 0, "", err
+		}
+		schema := reg.Schema()
+		if schema == nil {
+			return 0, "", errors.New("schema loader returned nil schema")
+		}
+		return len(schema.Modules), schema.ModuleSetID, nil
+	}
+	notifyContext = signal.NotifyContext
+)
+
+// nodeController is the subset of *lighty.Controller the serve command drives.
+type nodeController interface {
+	Stop(ctx context.Context) error
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -114,10 +140,10 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		cfg.Models = []string{models}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := notifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	node, err := lighty.Start(ctx, cfg)
+	ctrl, err := startController(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "lighty serve: %v\n", err)
 		return 1
@@ -130,9 +156,9 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	<-ctx.Done()
 	stop() // restore default signal handling so a second signal terminates immediately
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), lighty.DefaultShutdownTimeout)
 	defer cancel()
-	if err := node.Close(shutdownCtx); err != nil {
+	if err := ctrl.Stop(shutdownCtx); err != nil {
 		fmt.Fprintf(stderr, "lighty serve: shutdown: %v\n", err)
 		return 1
 	}
@@ -165,12 +191,11 @@ func runYang(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	reg := yang.NewRegistry()
-	if err := reg.Load(models); err != nil {
+	n, id, err := loadModels(models)
+	if err != nil {
 		fmt.Fprintf(stderr, "lighty yang validate: %v\n", err)
 		return 1
 	}
-	schema := reg.Schema()
-	fmt.Fprintf(stdout, "OK modules=%d module-set-id=%s\n", len(schema.Modules), schema.ModuleSetID)
+	fmt.Fprintf(stdout, "OK modules=%d module-set-id=%s\n", n, id)
 	return 0
 }

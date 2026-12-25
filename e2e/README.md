@@ -7,35 +7,55 @@ come from `docs/research/protocol-scope.md` §5, gated by the MVP/P1 table in
 
 ## Build tag and execution (keeps default gates fast)
 
-Tests live in `*_test.go` files with `//go:build e2e` (see `doc.go`). They
-start `bin/lighty serve` on **loopback ports reserved externally** (bind a
+All `*_test.go` files are gated with `//go:build e2e` (package `doc.go` is tag-free so `go test ./e2e/...` remains a valid default-gate compile check). Entry point:
+`bash scripts/acceptance.sh` (builds `bin/lighty` unless `--skip-build`, runs
+`go test -tags=e2e -count=1 -v ./e2e/...`, and prints failing test names on
+failure). Direct runs:
+
+- E2E gate: `go test -tags=e2e ./e2e/...` or `make e2e`.
+- Compile-only check: `go test -tags=e2e -run '^$' ./e2e/...`.
+- Helper unit tests (no server needed): `go test -tags=e2e -run '^TestHelper' ./e2e/...`.
+- Default gate (`go test ./...` / `make test`): does **not** compile or run e2e.
+
+Tests start `bin/lighty serve` on **loopback ports reserved externally** (bind a
 socket to `127.0.0.1:0`, read the assigned port, close it, then pass
 `--netconf-addr 127.0.0.1:<p>` / `--restconf-addr 127.0.0.1:<q>` explicitly)
 and retry with fresh ports if the server fails to bind (TOCTOU race). The CLI
 contract publishes only the exact `LIGHTY READY` line on stdout and logs to
 stderr — it does **not** expose the actual bound ports, so black-box e2e MUST
-NOT rely on `:0` port discovery; use the external reservation scheme above.
-The in-process SDK (`pkg/lighty.Start`) can use `:0` and
-`Node.NetconfAddr()/RestconfAddr()` because it returns actual addresses.
+NOT rely on `:0` port discovery. Credentials are `admin/admin`. No host key is
+configured, so tests accept the ephemeral Ed25519 host key with
+`ssh.InsecureIgnoreHostKey()` (test-only).
 
-- Default gate (`go test ./...` / `make test`): does **not** compile or run e2e.
-- E2E gate: `go test -tags=e2e ./e2e/...` or `make e2e`. Requires `bin/lighty`
-  built (Makefile `e2e` depends on `build`) and free loopback ports.
-- P1 cases are separate tests guarded by `//go:build e2e` plus an explicit
-  build tag or environment switch (`LIGHTY_E2E_P1=1`) so MVP gates stay red/green
-  deterministic even before P1 lands. Unknown/unimplemented P1 tests fail when
-  explicitly requested, never silently skip as passing.
+## Files
 
-Planned files:
-
-- `harness_test.go` — reserve free loopback ports and start/stop `lighty` with
-  explicit `--netconf-addr`/`--restconf-addr` (retry on bind race), wait for
-  exact `LIGHTY READY`; NETCONF SSH client (password auth, `subsystem netconf`,
-  EOM + chunked framing, hello helper) and RESTCONF HTTP client (Basic auth,
-  JSON/XML helpers). For `--host-key`-less runs use a temporary Ed25519 host
-  key (accept it with `ssh.InsecureIgnoreHostKey` in tests only).
-- `yang_e2e_test.go`, `netconf_e2e_test.go`, `restconf_e2e_test.go`,
-  `cross_e2e_test.go`.
+- `harness_test.go` — port reservation, server spawn/SIGTERM cleanup, strict
+  READY waiting, NETCONF SSH client (`subsystem netconf`, EOM + chunked
+  framing, hello/capabilities, rpc-reply/rpc-error parsing), RESTCONF HTTP
+  client (Basic auth, JSON/XML bodies, error-tag extraction), generic XML tree
+  helper, `LIGHTY_BIN`/`LIGHTY_MODELS` overrides.
+- `helpers_unit_test.go` — server-free unit tests for framing codecs, XML
+  parser, REST error document parsing, JSON helpers, port reservation and the
+  REST client against `httptest`.
+- `cli_e2e_test.go` — `version`, `yang validate --models models` (single OK
+  line, stable module-set-id), missing/broken model failures, usage exit codes.
+- `netconf_e2e_test.go` — hello/capabilities/session-id/initial running, merge
+  write + get-config readback of an example-system list entry, create/replace/
+  delete + default-operation replace, lock/unlock/lock-denied session-id and
+  lock release on close-session, validate/test-option/invalid-value atomicity,
+  close-session and multi-session isolation, EOM + chunked + multi-chunk + UTF-8.
+- `restconf_e2e_test.go` — host-meta, Basic auth 401/200, root JSON/XML; JSON
+  CRUD GET/POST/PUT/PATCH/DELETE (single-element list arrays, 201/Location,
+  409 resource-denied, 400 key mismatch, 404 data-missing); XML bodies and
+  content negotiation (415/406, malformed XML, invalid value); query params
+  `fields`, `depth`, `content`, illegal path/type/query errors.
+- `cross_e2e_test.go` — RESTCONF write → NETCONF get-config read and reverse;
+  graceful exit (exit 0, ports closed, stdout only READY) on SIGTERM/SIGINT.
+- `optional_e2e_test.go` — best-effort checks for candidate commit/discard,
+  get-schema, `example-system:reset-interface` RPC and create-subscription.
+  When the server returns an unsupported error these print `SKIP` with the
+  reason; with `LIGHTY_E2E_P1=1` (`scripts/acceptance.sh --p1`) they fail
+  instead. Core tests never skip.
 
 ## MVP gate (must pass in G4, assigned in docs/ARCH.md §12.1)
 
@@ -53,3 +73,10 @@ Planned files:
 | N-09, N-11, N-12, N-15, N-16, N-19 | P1 | confirmed-commit, YANG rpc, action, notifications/subscription, replay, NMDA — ask places rpc/notifications at P1. |
 | R-03 (rpc/action), R-06, R-13, R-14 | P1 | operations POST/action, YANG Patch, SSE/streams, cross-protocol rpc/action consistency. |
 | X-03 | Not applicable to MVP | In-memory datastores only; restart persistence is a P1/P2 extension (startup copy-config is MVP). |
+
+Note: this suite currently implements the acceptance items requested for this
+workstream (core NETCONF/RESTCONF/cross/error/cleanup flows plus best-effort
+commit/discard/get-schema/rpc/notification). Additional §9.4 items (subtree
+filter matrix, YANG 1.1 construction matrix, R-09 value vectors,
+delete-config/copy-config, kill-session, StateProvider/yang-library checks)
+remain to be added as their protocol components land.

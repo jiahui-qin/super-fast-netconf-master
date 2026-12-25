@@ -1,0 +1,27 @@
+{
+  "example-system:system": {
+    "hostname": "lighty-demo",
+    "dns-server": ["8.8.8.8", "1.1.1.1"],
+    "interface": [
+      {
+        "name": "eth0",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up",
+        "sibling-name": "eth0",
+        "description": "uplink"
+      },
+      {
+        "name": "eth1",
+        "mtu": 9000,
+        "enabled": true,
+        "type": "example-system:loopback",
+        "admin-state": "up",
+        "parent": "eth0",
+        "sibling-name": "eth1",
+        "description": "loopback"
+      }
+    ]
+  }
+}

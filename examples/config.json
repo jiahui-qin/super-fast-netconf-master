@@ -1,0 +1,9 @@
+{
+  "models": [],
+  "netconfAddr": "127.0.0.1:8300",
+  "restconfAddr": "127.0.0.1:8181",
+  "username": "admin",
+  "password": "admin",
+  "hostKeyPath": "",
+  "disableAuth": false
+}

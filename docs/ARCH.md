@@ -39,7 +39,7 @@
 | 合成状态（yang-library/netconf-state） | `api.StateProvider` 由 `internal/server` 实现（§9.4 字段归属）；NETCONF get 与 RESTCONF content=nonconfig/all 使用 | MVP | 接口+空实现骨架；字段/路径契约已定 |
 | RESTCONF rpc/action、YANG Patch、SSE/streams | `/operations/{rpc}`、action、RFC 8072、RFC 8040 SSE | **P1** | 仅接口/事件类型 |
 | 单二进制 CLI | `serve` / `yang validate` / `version`（固定契约见 §11） | MVP | 参数/输出/退出码/空凭据与目录校验已实现；业务返回 not implemented |
-| 可嵌入 SDK | `lighty.Start(ctx, Config{...})` + `Close`（约 5 行）；返回实际绑定地址；`DisableAuth`/`Logger` | MVP | 入口/配置校验已实现；数据/RPC/通知公开访问 P1（§11.5） |
+| 可嵌入 SDK | `lighty.Start(cfg, opts...)` / `StartContext(ctx, cfg, opts...)`（约 5 行）+ `Stop/Close`；返回实际绑定地址；`DisableAuth`/`Logger`；公开 `DataStore` 访问 | MVP | 已实现+单测（§11.5；控制器类型名 `Controller`，避免与数据树 `Node` 冲突） |
 | 内置标准 YANG 模型与示例 | `models/std` + `models/examples` + `embed`；最小 P0 `example-system@2026-12-25.yang`（max-elements 64）已提交；32-interface seed 已提交 | MVP | 最小 P0 示例+seed 已提交；标准模型/P1 伴生待 M4 |
 | 基准 | `bash scripts/bench.sh` + 6 个 `METRIC`（§10）；harness 自测可重复；seed 契约测试 | MVP | harness 严格校验 + 8 用例自测 + seed 4 用例已实现；loadgen stub；真实运行待组件 |
 
@@ -113,7 +113,7 @@ P1/P2 清单见 §9；**本轮只交付地基和契约（含共享值层、事�
 | `internal/codec/` | RFC 7950 XML / RFC 7951 JSON 与 `model.Tree`/`Node` 互转；**RFC 7951 类别（int64/uint64/decimal 字符串）**；`Append/To` 流式接口；`EditAttrs` 解析 nc:operation（leaf-list 重复元素聚合为 Values+ValueOps）；RFC 8040 错误文档；值处理委托 `internal/value`；**XML prefix→module helper `ResolveIdentityRefXML`/`ResolveInstanceIDXML`（已实现+单测，双引号/位置兼容）**；实现 `api.Codec` | `model`、`api`、`internal/value`、stdlib | 协议路由/信封、datastore、YANG 解析、标量规则、**subtree filter 解析（W4 自解析，不经 codec）** | codec stub + prefix helper **已实现+单测** |
 | `internal/netconf/` | NETCONF over SSH 服务端：SSH `subsystem netconf`、EOM/chunked、hello/能力（`Capabilities()` 单一来源）、会话表、RPC 分发、`EditsFromTree`（default-operation/nc:operation/leaf-list ValueOps）、**`ParseSubtreeFilter`（permissive XML filter 解析，W4 所有，不经 codec）**、锁定调用、错误封装、`get-schema`、`<get>` 合并 StateProvider；默认常量；P1：`<rpc>` 与通知 | `model`、`api`、`internal/value`、`x/crypto/ssh`、stdlib | 数据校验、编解码细节、凭据存储、业务 RPC 实现 | stub；**`Capabilities()/ModuleCapability()` 已实现+单测**；`ParseSubtreeFilter`/`EditsFromTree` 契约已定 |
 | `internal/server/` | 运行时装配：加载模型→codec→EventBus→RPCRegistry（+内置示例处理器）→StateProvider→认证→datastore→netconf/restconf；启动/关闭顺序；`EventBus`（`api.Notifier`）、`RPCRegistry`（`api.RPCService`）、`RegisterBuiltinExampleHandlers`、`stateProvider` 骨架、`Config.validate` | `model`、`api`、`internal/value` + 所有具体实现包、stdlib | 协议细节、YANG/数据逻辑 | EventBus/RPCRegistry/内置处理器**已实现+单测**；StateProvider 空实现；Runtime 接线 stub |
-| `pkg/lighty/` | 公开 SDK：`Version`、`Config`（含 `DisableAuth`/`Logger`）、`Start(ctx, cfg)`、`Node.Close/NetconfAddr/RestconfAddr`（返回**实际绑定地址**）；默认地址/凭据；`normalizeConfig` | `internal/server`、stdlib | 业务逻辑 | 配置/地址骨架**已实现+单测**；Start 透传 server.New stub；数据/RPC/通知公开访问 P1 |
+| `pkg/lighty/` | 公开 SDK：`Version`、`Config`（含 `DisableAuth`/`Logger`）、`Start(cfg, opts...)`/`StartContext(ctx, cfg, opts...)`、`New` + `Controller.Start/Stop/Close/Wait/NetconfAddr/RestconfAddr/DataStore`（返回**实际绑定地址**）；默认地址/凭据；`normalizeConfig` | `internal/server`、stdlib | 业务逻辑 | **已实现+单测**；公开 DataStore（只暴露公开 `Tree`/`Node` 类型）已实现；RPC 注册/通知发布公开 API 仍 P1 |
 | `cmd/lighty/` | CLI 参数解析、空凭据/目录校验、信号、固定输出契约、退出码；`yang validate` 直接调用 `yang.Registry` | `pkg/lighty`、`internal/yang`、stdlib | 业务逻辑 | **骨架已实现+契约单测**（version 可用；其余依赖组件） |
 | `bench/loadgen/` | 独立压测客户端（NETCONF/SSH `subsystem netconf`+chunked 与 RESTCONF/HTTP，Go）；不 import `internal/*` | `x/crypto/ssh`、stdlib | 服务端逻辑 | stub（flag/传输契约已定） |
 | `bench/harness.py`、`bench/test_harness.py`、`bench/test_seed.py`、`bench/README.md`、`bench/data/seed.json`、`scripts/bench.sh`（**W8 所有**） | 基准编排/文档/种子/可复现自测：构建、6 项指标、中位数、精确 READY 匹配、严格 stdout/OK/loadgen 校验、`METRIC` 输出；seed 契约测试（32 interfaces、hostname、max-elements） | Python 3 标准库 / bash | — | harness+8 用例自测+seed 4 用例**已实现并运行**；`bench/data/seed.json` 已提交（32 interfaces）；真实运行待组件 |
@@ -921,7 +921,7 @@ bin/lighty version
 - 退出码：0 成功；1 运行时/校验失败；2 用法错误。
 - stdout 仅承载契约行（`LIGHTY READY`、`OK modules=...`、`lighty <version>`）；其余全部 stderr。
 - `lighty help` / `-h` / `--help` 打印用法，退出码 0。
-- 当前骨架：`version` 按契约工作；`serve` 因 `server.New` stub 返回退出码 1（stderr `lighty serve: lighty: start: server: not implemented (foundation stub)`）；`yang validate` 因 `yang.Load` stub 返回退出码 1；空凭据/`--models` 不存在等校验已实现（`cmd/lighty/main_test.go`）。`make test` 仅跑默认门禁；`make e2e` 跑 `-tags=e2e ./e2e/...`。
+- 实现状态：`version`、`yang validate`、`serve`（含 `LIGHTY READY`、SIGINT/SIGTERM 优雅退出、空凭据/`--models` 校验）全部按契约工作；e2e 见 `bash scripts/acceptance.sh`。`make test` 跑默认门禁；`make e2e` 跑 `-tags=e2e ./e2e/...`。
 
 ### 11.5 公开 SDK 契约（`pkg/lighty`；MVP 边界）
 
@@ -936,16 +936,24 @@ type Config struct {
     HostKeyPath  string
     Logger       *slog.Logger
 }
-func Start(ctx context.Context, cfg Config) (*Node, error)
-func (n *Node) Close(ctx context.Context) error
-func (n *Node) NetconfAddr() string  // 实际绑定地址（支持 ":0" 临时端口）
-func (n *Node) RestconfAddr() string // 实际绑定地址
+func DefaultConfig() Config
+func Start(cfg Config, opts ...Option) (*Controller, error)
+func StartContext(ctx context.Context, cfg Config, opts ...Option) (*Controller, error)
+func New(cfg Config, opts ...Option) (*Controller, error)
+func (c *Controller) Start(ctx context.Context) error
+func (c *Controller) Stop(ctx context.Context) error // Close 为别名
+func (c *Controller) Wait()
+func (c *Controller) NetconfAddr() string  // 实际绑定地址（支持 ":0" 临时端口）
+func (c *Controller) RestconfAddr() string // 实际绑定地址
+func (c *Controller) DataStore() *DataStore
 const Version = "0.1.0-dev"
 ```
 
+> 第 5 轮集成对齐：任务要求的 5 行入口是 `Start(cfg)`（`Config` 构建器方法 `With*` 或 `Option` 均可）；`StartContext(ctx, cfg)`/`New` + `Controller.Start(ctx)` 提供上下文控制。控制器类型命名为 `Controller`（`Node` 已用作公开数据树节点类型）。
+
 - 默认值：空地址 → `127.0.0.1:8300` / `127.0.0.1:8181`；`DisableAuth=false` 且用户名/密码**都**为空 → `admin/admin`；只设其一 → 错误；`DisableAuth=true` → 不认证且忽略凭据（**嵌入方禁用认证的唯一方式**）；`Logger` nil → `slog.Default()`（stderr）。
 - `NetconfAddr()/RestconfAddr()` 返回 `Runtime` 记录的**实际绑定地址**（`netconf.ListenAddr()`/`restconf.ListenAddr()`），不是配置字符串；使用 `:0` 时**进程内 SDK 调用方**据此连接（in-process SDK 测试可用 `:0`）。**CLI 黑盒契约不发布实际端口**（stdout 仅精确 `LIGHTY READY`，日志在 stderr）：黑盒 e2e 必须自己预留空闲 loopback 端口（bind `127.0.0.1:0`→取 port→close）并显式传给 `--netconf-addr/--restconf-addr`，遇 bind 竞态重试；不得依赖 `:0` 端口发现（`e2e/README.md`）。
-- MVP SDK 边界（明确）：提供启动/关闭/实际地址/版本；**Schema/DataStore 数据读写、RPC 注册、通知发布的公开 API 为 P1**（内部可通过 `server.Runtime.Services()/RPC()/Notifier()/State()` 使用，供本仓库 e2e/测试）。因此当前“约 5 行启动”仅启动服务，不承诺外部嵌入方读数据或注册 RPC；扩展时在 `pkg/lighty` 定义公开类型（不暴露 `internal/*` 类型）。
+- SDK 边界：提供启动/关闭/实际地址/版本，以及公开 `DataStore` 读写封装（`Snapshot/Apply/Replace/Validate/Clear/Commit/DiscardChanges`，签名只使用公开 `Tree`/`Node` 等类型，不暴露 `internal/*`）；**Schema 访问、RPC 注册、通知发布的公开 API 仍为 P1**（内部可通过 `server.Runtime.Services()/RPC()/Notifier()/State()` 使用，供本仓库 e2e/测试）。
 
 ---
 

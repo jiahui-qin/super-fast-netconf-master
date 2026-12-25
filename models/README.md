@@ -3,12 +3,22 @@
 YANG models shipped with lighty-go. `models.go` embeds `std/` and `examples/`
 into the binary via `go:embed`.
 
-- `std/` — standard IETF/IANA models (embedded; populated in M4).
-- `examples/` — `example-system@2026-12-25.yang` (minimal P0, relative
-  augment/relative leafref) and `example-augment@2026-12-25.yang` (absolute
-  cross-module augment), plus planned P1 companions (see `examples/README.md`).
-- `manifest.json` (planned M4) — name, revision, namespace, source, sha256 and
-  dependencies for every shipped model.
+- `std/` — standard IETF/IANA models: the ARCH P0 set plus `ietf-ip`; see
+  `std/README.md` for the table and import closure.
+- `examples/` — self-contained example device models:
+  - `example-system@2026-12-25.yang` — minimal P0 fixture (typedef, grouping/
+    uses/refine, container/presence, list/key, leaf/leaf-list, choice/case,
+    identityref, enum/bits/bool/empty/decimal64/binary/union, absolute and
+    relative leafref, instance-id, relative augment, rpc, notification,
+    anydata; `max-elements 64`).
+  - `example-augment@2026-12-25.yang` — absolute cross-module augment fixture
+    (imports `example-system`, adds `qos-policy`).
+  - `example-device@2026-12-25.yang` — compact device model for SDK/CLI
+    walkthroughs (typedef, identity, list/key, leaf, leaf-list, choice/case,
+    rpc, leafref).
+- `manifest.json` — `name`, `revision`, `namespace`, `path`, `source`,
+  `sha256` and `deps` (with pinned revision when present) for every shipped
+  model.
 
 ## Module revision resolution (single algorithm; docs/ARCH.md §7.2)
 
