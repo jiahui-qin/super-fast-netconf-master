@@ -83,73 +83,170 @@ func (ps *prefixSet) prefixFor(module string) (string, *model.Error) {
 
 // appendXMLText escapes s for XML character data. CR is emitted as a numeric
 // reference so XML end-of-line normalization does not alter the value.
+// Unescaped runs are copied in one append.
 func appendXMLText(dst []byte, s string) []byte {
+	start := 0
 	for i := 0; i < len(s); i++ {
-		switch c := s[i]; c {
+		var esc string
+		switch s[i] {
 		case '&':
-			dst = append(dst, "&amp;"...)
+			esc = "&amp;"
 		case '<':
-			dst = append(dst, "&lt;"...)
+			esc = "&lt;"
 		case '>':
-			dst = append(dst, "&gt;"...)
+			esc = "&gt;"
 		case '\r':
-			dst = append(dst, "&#xD;"...)
+			esc = "&#xD;"
 		default:
-			dst = append(dst, c)
+			continue
 		}
+		if i > start {
+			dst = append(dst, s[start:i]...)
+		}
+		dst = append(dst, esc...)
+		start = i + 1
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
 	}
 	return dst
 }
 
 func appendXMLTextBytes(dst, s []byte) []byte {
+	start := 0
 	for i := 0; i < len(s); i++ {
-		switch c := s[i]; c {
+		var esc string
+		switch s[i] {
 		case '&':
-			dst = append(dst, "&amp;"...)
+			esc = "&amp;"
 		case '<':
-			dst = append(dst, "&lt;"...)
+			esc = "&lt;"
 		case '>':
-			dst = append(dst, "&gt;"...)
+			esc = "&gt;"
 		case '\r':
-			dst = append(dst, "&#xD;"...)
+			esc = "&#xD;"
 		default:
-			dst = append(dst, c)
+			continue
 		}
+		if i > start {
+			dst = append(dst, s[start:i]...)
+		}
+		dst = append(dst, esc...)
+		start = i + 1
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
 	}
 	return dst
 }
 
 func appendXMLAttr(dst []byte, s string) []byte {
+	start := 0
 	for i := 0; i < len(s); i++ {
-		switch c := s[i]; c {
+		var esc string
+		switch s[i] {
 		case '&':
-			dst = append(dst, "&amp;"...)
+			esc = "&amp;"
 		case '<':
-			dst = append(dst, "&lt;"...)
+			esc = "&lt;"
 		case '>':
-			dst = append(dst, "&gt;"...)
+			esc = "&gt;"
 		case '"':
-			dst = append(dst, "&quot;"...)
+			esc = "&quot;"
 		case '\t':
-			dst = append(dst, "&#x9;"...)
+			esc = "&#x9;"
 		case '\n':
-			dst = append(dst, "&#xA;"...)
+			esc = "&#xA;"
 		case '\r':
-			dst = append(dst, "&#xD;"...)
+			esc = "&#xD;"
 		default:
-			dst = append(dst, c)
+			continue
 		}
+		if i > start {
+			dst = append(dst, s[start:i]...)
+		}
+		dst = append(dst, esc...)
+		start = i + 1
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
 	}
 	return dst
 }
 
+type nsScope struct {
+	ns  string
+	mod string
+}
+
 type xmlEncoder struct {
-	c         *Codec
-	buf       []byte
-	opts      api.EncodeOptions
-	content   model.ContentFilter
-	defaultNS string
-	scratch   []byte
+	c          *Codec
+	buf        []byte
+	opts       api.EncodeOptions
+	content    model.ContentFilter
+	defaultNS  string
+	defaultMod string
+	scratch    []byte
+	declBuf    [4]prefixDecl
+
+	lastMod    string
+	lastModNfo *model.Module
+	lastModSet bool
+
+	lastDef   *model.SchemaNode
+	lastOrder *childOrder
+}
+
+func (e *xmlEncoder) orderFor(def *model.SchemaNode) *childOrder {
+	if def == e.lastDef {
+		return e.lastOrder
+	}
+	var co *childOrder
+	if def != nil && e.c != nil && e.c.kids != nil {
+		co = e.c.kids[def]
+	}
+	e.lastDef, e.lastOrder = def, co
+	return co
+}
+
+func (e *xmlEncoder) modInfo(name string) *model.Module {
+	if e.lastModSet && name == e.lastMod {
+		return e.lastModNfo
+	}
+	var m *model.Module
+	if e.c != nil {
+		m = e.c.moduleInfo(name)
+	}
+	e.lastMod, e.lastModNfo, e.lastModSet = name, m, true
+	return m
+}
+
+// namespaceFor is the encoder-local namespace lookup with a single-entry
+// module cache (consecutive elements overwhelmingly share a module).
+func (e *xmlEncoder) namespaceFor(module string) (string, *model.Error) {
+	if module == "" {
+		return "", nil
+	}
+	m := e.modInfo(module)
+	if m == nil {
+		return "", model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+			fmt.Sprintf("codec: module %q is not loaded in schema", module))
+	}
+	return m.Namespace, nil
+}
+
+// moduleXMLPrefix selects the XML prefix for a module when it is the only
+// prefix declared on the element (matches prefixSet.prefixFor with no prior
+// declarations).
+func moduleXMLPrefix(m *model.Module) string {
+	base := m.Prefix
+	if base == "" {
+		base = m.Name
+	}
+	if !isNCName(base) || base == "xml" || base == "xmlns" || base == "nc" {
+		base = "m"
+	}
+	return base
 }
 
 func (e *xmlEncoder) indent(depth int) {
@@ -158,12 +255,16 @@ func (e *xmlEncoder) indent(depth int) {
 	}
 }
 
-func (e *xmlEncoder) writeOpen(qname model.QName, op model.EditOp, decls []prefixDecl, selfClose bool) (string, *model.Error) {
-	ns, err := e.c.namespaceFor(qname.Module)
-	if err != nil {
-		return "", err
+func (e *xmlEncoder) writeOpen(qname model.QName, op model.EditOp, decls []prefixDecl, selfClose bool) (nsScope, *model.Error) {
+	parent := nsScope{ns: e.defaultNS, mod: e.defaultMod}
+	ns := e.defaultNS
+	if qname.Module != e.defaultMod {
+		var err *model.Error
+		ns, err = e.namespaceFor(qname.Module)
+		if err != nil {
+			return parent, err
+		}
 	}
-	parentNS := e.defaultNS
 	e.buf = append(e.buf, '<')
 	e.buf = append(e.buf, qname.Name...)
 	if ns != e.defaultNS {
@@ -172,6 +273,7 @@ func (e *xmlEncoder) writeOpen(qname model.QName, op model.EditOp, decls []prefi
 		e.buf = append(e.buf, '"')
 		e.defaultNS = ns
 	}
+	e.defaultMod = qname.Module
 	for _, d := range decls {
 		e.buf = append(e.buf, ` xmlns:`...)
 		e.buf = append(e.buf, d.prefix...)
@@ -192,18 +294,18 @@ func (e *xmlEncoder) writeOpen(qname model.QName, op model.EditOp, decls []prefi
 	}
 	if selfClose {
 		e.buf = append(e.buf, "/>"...)
-		e.defaultNS = parentNS
+		e.defaultNS, e.defaultMod = parent.ns, parent.mod
 	} else {
 		e.buf = append(e.buf, '>')
 	}
-	return parentNS, nil
+	return parent, nil
 }
 
-func (e *xmlEncoder) writeClose(local, parentNS string) {
+func (e *xmlEncoder) writeClose(local string, parent nsScope) {
 	e.buf = append(e.buf, "</"...)
 	e.buf = append(e.buf, local...)
 	e.buf = append(e.buf, '>')
-	e.defaultNS = parentNS
+	e.defaultNS, e.defaultMod = parent.ns, parent.mod
 }
 
 func (e *xmlEncoder) encodeTree(t *model.Tree) *model.Error {
@@ -307,7 +409,7 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 			e.buf = append(e.buf, '\n')
 		}
 	}
-	forEachChild(node, parentDef, func(cd *model.SchemaNode, ch *model.Node) bool {
+	forEachChild(node, parentDef, e.orderFor(parentDef), func(cd *model.SchemaNode, ch *model.Node) bool {
 		if ch == nil {
 			return true
 		}
@@ -321,7 +423,7 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 				ldef = cd
 			}
 			for _, entry := range ch.Entries {
-				if entry == nil || !nodeVisible(entry, e.content) {
+				if entry == nil || (e.content != model.ContentAll && !nodeVisible(entry, e.content)) {
 					continue
 				}
 				sep()
@@ -336,7 +438,7 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 				emitted++
 			}
 		case model.NodeLeafList:
-			if !nodeVisible(ch, e.content) {
+			if e.content != model.ContentAll && !nodeVisible(ch, e.content) {
 				return true
 			}
 			ldef := ch.Def
@@ -356,7 +458,7 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 				emitted++
 			}
 		default:
-			if !nodeVisible(ch, e.content) {
+			if e.content != model.ContentAll && !nodeVisible(ch, e.content) {
 				return true
 			}
 			sep()
@@ -387,8 +489,8 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 				childDef = in
 			}
 		}
-		hasKids := nodeHasVisibleChildren(node, childDef, e.content)
-		parentNS, err := e.writeOpen(qname, op, nil, !hasKids)
+		hasKids := nodeHasVisibleChildren(node, e.content)
+		parent, err := e.writeOpen(qname, op, nil, !hasKids)
 		if err != nil {
 			return err
 		}
@@ -399,7 +501,7 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 			e.buf = append(e.buf, '\n')
 		}
 		var childErr *model.Error
-		forEachChild(node, childDef, func(cd *model.SchemaNode, ch *model.Node) bool {
+		forEachChild(node, childDef, e.orderFor(childDef), func(cd *model.SchemaNode, ch *model.Node) bool {
 			if ch == nil {
 				return true
 			}
@@ -413,7 +515,7 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 					ldef = cd
 				}
 				for _, entry := range ch.Entries {
-					if entry == nil || !nodeVisible(entry, e.content) {
+					if entry == nil || (e.content != model.ContentAll && !nodeVisible(entry, e.content)) {
 						continue
 					}
 					if e.opts.Pretty {
@@ -432,7 +534,7 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 					}
 				}
 			case model.NodeLeafList:
-				if !nodeVisible(ch, e.content) {
+				if e.content != model.ContentAll && !nodeVisible(ch, e.content) {
 					return true
 				}
 				ldef := ch.Def
@@ -456,7 +558,7 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 					}
 				}
 			default:
-				if !nodeVisible(ch, e.content) {
+				if e.content != model.ContentAll && !nodeVisible(ch, e.content) {
 					return true
 				}
 				if e.opts.Pretty {
@@ -482,7 +584,7 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 		if e.opts.Pretty {
 			e.indent(depth)
 		}
-		e.writeClose(qname.Name, parentNS)
+		e.writeClose(qname.Name, parent)
 		return nil
 	case model.NodeLeaf:
 		return e.emitLeafText(qname, def, node.Value, op)
@@ -495,12 +597,12 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 			_, err := e.writeOpen(qname, op, nil, true)
 			return err
 		}
-		parentNS, err := e.writeOpen(qname, op, nil, false)
+		parent, err := e.writeOpen(qname, op, nil, false)
 		if err != nil {
 			return err
 		}
 		e.buf = append(e.buf, node.Raw...)
-		e.writeClose(qname.Name, parentNS)
+		e.writeClose(qname.Name, parent)
 		return nil
 	default:
 		return model.NewError(model.ErrorTypeApplication, model.TagBadElement,
@@ -508,7 +610,42 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 	}
 }
 
+// writeSimpleTextElement emits <name>text</name> for a plain leaf value with
+// no edit operation or prefix declarations. The element has no children, so
+// the namespace scope does not change and no open/close scope bookkeeping is
+// needed.
+func (e *xmlEncoder) writeSimpleTextElement(qname model.QName, text string) *model.Error {
+	ns := e.defaultNS
+	if qname.Module != e.defaultMod {
+		var err *model.Error
+		ns, err = e.namespaceFor(qname.Module)
+		if err != nil {
+			return err
+		}
+	}
+	e.buf = append(e.buf, '<')
+	e.buf = append(e.buf, qname.Name...)
+	if ns != e.defaultNS {
+		e.buf = append(e.buf, ` xmlns="`...)
+		e.buf = appendXMLAttr(e.buf, ns)
+		e.buf = append(e.buf, '"')
+	}
+	e.buf = append(e.buf, '>')
+	e.buf = appendXMLText(e.buf, text)
+	e.buf = append(e.buf, "</"...)
+	e.buf = append(e.buf, qname.Name...)
+	e.buf = append(e.buf, '>')
+	return nil
+}
+
 func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v model.Value, op model.EditOp) *model.Error {
+	if op == model.OpNone && v.Str != "" {
+		switch v.Kind {
+		case model.KindEmpty, model.KindIdentityRef, model.KindInstanceID:
+		default:
+			return e.writeSimpleTextElement(qname, v.Str)
+		}
+	}
 	var decls []prefixDecl
 	var strText string
 	var byteText []byte
@@ -523,17 +660,23 @@ func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v mo
 				fmt.Sprintf("codec: identityref value %q is not module-qualified", v.Str))
 		}
 		mod, local := v.Str[:i], v.Str[i+1:]
-		ps := prefixSet{c: e.c}
-		p, err := ps.prefixFor(mod)
-		if err != nil {
-			return err
+		m := e.modInfo(mod)
+		if m == nil {
+			return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+				fmt.Sprintf("codec: module %q is not loaded in schema", mod))
 		}
+		if m.Namespace == "" {
+			return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+				fmt.Sprintf("codec: module %q has no XML namespace", mod))
+		}
+		p := moduleXMLPrefix(m)
 		e.scratch = e.scratch[:0]
 		e.scratch = append(e.scratch, p...)
 		e.scratch = append(e.scratch, ':')
 		e.scratch = append(e.scratch, local...)
 		byteText = e.scratch
-		decls = ps.decls
+		e.declBuf[0] = prefixDecl{prefix: p, module: mod, uri: m.Namespace}
+		decls = e.declBuf[:1]
 		hasText = true
 	case model.KindInstanceID:
 		ps := prefixSet{c: e.c}
@@ -555,7 +698,7 @@ func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v mo
 		_, err := e.writeOpen(qname, op, decls, true)
 		return err
 	}
-	parentNS, err := e.writeOpen(qname, op, decls, false)
+	parent, err := e.writeOpen(qname, op, decls, false)
 	if err != nil {
 		return err
 	}
@@ -564,6 +707,6 @@ func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v mo
 	} else {
 		e.buf = appendXMLText(e.buf, strText)
 	}
-	e.writeClose(qname.Name, parentNS)
+	e.writeClose(qname.Name, parent)
 	return nil
 }

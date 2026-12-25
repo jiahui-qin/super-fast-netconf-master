@@ -20,7 +20,8 @@ func (s *Server) writeEncodedNode(w http.ResponseWriter, enc model.Encoding, nod
 		s.writeError(w, enc, model.NewError(model.ErrorTypeApplication, model.TagOperationFailed, "empty response node"), 0, "")
 		return
 	}
-	lb := newLimitBuffer(DefaultMaxResponseBytes)
+	lb := acquireLimitBuffer(DefaultMaxResponseBytes)
+	defer releaseLimitBuffer(lb)
 	err := s.svc.Codec.EncodeNodeTo(lb, node, enc, opts)
 	if err != nil || lb.err != nil {
 		if errors.Is(err, errResponseTooBig) || errors.Is(lb.err, errResponseTooBig) {
@@ -37,7 +38,8 @@ func (s *Server) writeEncodedNode(w http.ResponseWriter, enc model.Encoding, nod
 // XML is wrapped in the RFC 8040 <data xmlns="..."> envelope with a
 // self-closing empty element for an empty datastore.
 func (s *Server) writeEncodedTree(w http.ResponseWriter, enc model.Encoding, tree *model.Tree, opts api.EncodeOptions) {
-	lb := newLimitBuffer(DefaultMaxResponseBytes)
+	lb := acquireLimitBuffer(DefaultMaxResponseBytes)
+	defer releaseLimitBuffer(lb)
 	if enc == model.EncodingXML {
 		const open = `<data xmlns="` + restconfNS + `">`
 		const empty = `<data xmlns="` + restconfNS + `"/>`

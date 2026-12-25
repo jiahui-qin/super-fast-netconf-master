@@ -30,9 +30,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.svc.Auth != nil && !s.authenticate(w, r) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), DefaultRequestTimeout)
-	defer cancel()
-	r = r.WithContext(ctx)
+	// Read-only GET/HEAD/OPTIONS never block on datastore or RPC work (snapshot
+	// reads are lock-free), so skip the per-request timeout context/timer
+	// allocation for them. Mutating requests and RPC invocations keep it.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		ctx, cancel := context.WithTimeout(r.Context(), DefaultRequestTimeout)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 
 	seg, tail := cutSegment(rest)
 	switch seg {

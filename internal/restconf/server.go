@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lighty-go/internal/api"
@@ -73,6 +74,11 @@ type Server struct {
 	svc      api.Services
 	basePath string
 	cache    pathCache
+
+	// merged caches the last content=all merge of a config snapshot root with
+	// the (immutable) state tree root. Both inputs are immutable pointers, so
+	// the merged view stays valid for exactly those two snapshots.
+	merged atomic.Pointer[mergedRoot]
 
 	mu       sync.Mutex
 	listener net.Listener

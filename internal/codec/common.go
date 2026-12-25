@@ -110,18 +110,18 @@ func nodeVisible(n *model.Node, filter model.ContentFilter) bool {
 		return true
 	}
 	def := n.Def
+	if filter == model.ContentConfig {
+		if def.Kind == model.SchemaInput || def.Kind == model.SchemaOutput ||
+			def.Kind == model.SchemaNotification || def.Kind == model.SchemaRPC ||
+			def.Kind == model.SchemaAction {
+			return true
+		}
+		return def.Config
+	}
 	if def.Kind == model.SchemaInput || def.Kind == model.SchemaOutput ||
 		def.Kind == model.SchemaNotification || def.Kind == model.SchemaRPC ||
 		def.Kind == model.SchemaAction {
 		return true
-	}
-	if filter == model.ContentConfig {
-		if def.Kind == model.SchemaContainer || def.Kind == model.SchemaList ||
-			def.Kind == model.SchemaLeaf || def.Kind == model.SchemaLeafList ||
-			def.Kind == model.SchemaAnyData || def.Kind == model.SchemaAnyXML {
-			return def.Config
-		}
-		return def.Config
 	}
 	// ContentNonConfig: config false nodes are visible; config true containers,
 	// list entries and lists stay as structural wrappers if they contain a
@@ -150,15 +150,71 @@ func nodeVisible(n *model.Node, filter model.ContentFilter) bool {
 	return false
 }
 
+type childPair struct {
+	order int
+	ch    *model.Node
+}
+
+// fastForEachChild visits node's children in schema declaration order using
+// the precomputed childOrder (iterating the node's Children map directly, no
+// QName hashing or schema walk). It reports done=false when the node contains
+// any child that cannot be proven to be a direct schema child (nil Def,
+// mismatched QName, extra child, or large fan-out), in which case the general
+// fallback path handles the node.
+func fastForEachChild(node *model.Node, co *childOrder, fn func(childDef *model.SchemaNode, child *model.Node) bool) bool {
+	n := len(node.Children)
+	if n == 0 {
+		return true
+	}
+	if n > 8 {
+		return false
+	}
+	var pairs [8]childPair
+	m := 0
+	for q, ch := range node.Children {
+		if ch == nil {
+			continue
+		}
+		d := ch.Def
+		if d == nil || q != d.QName {
+			return false
+		}
+		idx := co.indexOf(d)
+		if idx < 0 {
+			return false
+		}
+		pairs[m] = childPair{order: idx, ch: ch}
+		m++
+	}
+	for i := 1; i < m; i++ {
+		p := pairs[i]
+		j := i - 1
+		for j >= 0 && pairs[j].order > p.order {
+			pairs[j+1] = pairs[j]
+			j--
+		}
+		pairs[j+1] = p
+	}
+	for i := 0; i < m; i++ {
+		if !fn(co.children[pairs[i].order], pairs[i].ch) {
+			return true
+		}
+	}
+	return true
+}
+
 // forEachChild visits node's children in deterministic order. When def (or
 // node.Def) is known, schema declaration order is used (walking through
 // choice/case nodes); unknown/extra children are appended sorted by QName.
 // Without a schema it visits children sorted by QName.
-func forEachChild(node *model.Node, def *model.SchemaNode, fn func(childDef *model.SchemaNode, child *model.Node) bool) {
+func forEachChild(node *model.Node, def *model.SchemaNode, co *childOrder, fn func(childDef *model.SchemaNode, child *model.Node) bool) {
 	if node == nil || len(node.Children) == 0 {
 		return
 	}
 	if def != nil {
+		if co != nil && fastForEachChild(node, co, fn) {
+			return
+		}
 		seen := 0
 		var walk func([]*model.SchemaNode) bool
 		walk = func(nodes []*model.SchemaNode) bool {
@@ -231,6 +287,14 @@ func forEachChild(node *model.Node, def *model.SchemaNode, fn func(childDef *mod
 		}
 		return
 	}
+	if len(node.Children) == 1 {
+		for _, ch := range node.Children {
+			if ch != nil {
+				fn(nil, ch)
+			}
+		}
+		return
+	}
 	keys := make([]model.QName, 0, len(node.Children))
 	for q, ch := range node.Children {
 		if ch != nil {
@@ -248,38 +312,29 @@ func forEachChild(node *model.Node, def *model.SchemaNode, fn func(childDef *mod
 }
 
 // nodeHasVisibleChildren reports whether encoding n in XML would emit any
-// child element.
-func nodeHasVisibleChildren(n *model.Node, parentDef *model.SchemaNode, filter model.ContentFilter) bool {
-	found := false
-	forEachChild(n, parentDef, func(cd *model.SchemaNode, ch *model.Node) bool {
+// child element. Only existence matters here, so children are inspected
+// directly without ordering or QName lookups.
+func nodeHasVisibleChildren(n *model.Node, filter model.ContentFilter) bool {
+	if n == nil {
+		return false
+	}
+	for _, ch := range n.Children {
 		if ch == nil {
-			return true
+			continue
 		}
-		if cd == nil {
-			cd = ch.Def
-		}
-		switch ch.Kind {
-		case model.NodeList:
+		if ch.Kind == model.NodeList {
 			for _, e := range ch.Entries {
 				if nodeVisible(e, filter) {
-					found = true
-					return false
+					return true
 				}
 			}
-		case model.NodeLeafList:
-			if nodeVisible(ch, filter) {
-				found = true
-				return false
-			}
-		default:
-			if nodeVisible(ch, filter) {
-				found = true
-				return false
-			}
+			continue
 		}
-		return true
-	})
-	return found
+		if nodeVisible(ch, filter) {
+			return true
+		}
+	}
+	return false
 }
 
 // pathFrame is one element on the decode path, used to render Error.Path.

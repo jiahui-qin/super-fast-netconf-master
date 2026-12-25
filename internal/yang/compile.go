@@ -148,14 +148,38 @@ func schemaPath(n *model.SchemaNode) string {
 	if n == nil {
 		return ""
 	}
-	var parts []string
+	var local [16]*model.SchemaNode
+	depth := 0
 	for cur := n; cur != nil; cur = cur.Parent {
-		parts = append(parts, cur.QName.String())
+		depth++
+	}
+	var chain []*model.SchemaNode
+	if depth <= len(local) {
+		chain = local[:depth]
+	} else {
+		chain = make([]*model.SchemaNode, depth)
+	}
+	i := depth
+	for cur := n; cur != nil; cur = cur.Parent {
+		i--
+		chain[i] = cur
+	}
+	size := 0
+	for _, cur := range chain {
+		size += 1 + len(cur.QName.Name)
+		if cur.QName.Module != "" {
+			size += len(cur.QName.Module) + 1
+		}
 	}
 	var b strings.Builder
-	for i := len(parts) - 1; i >= 0; i-- {
+	b.Grow(size)
+	for _, cur := range chain {
 		b.WriteByte('/')
-		b.WriteString(parts[i])
+		if cur.QName.Module != "" {
+			b.WriteString(cur.QName.Module)
+			b.WriteByte(':')
+		}
+		b.WriteString(cur.QName.Name)
 	}
 	return b.String()
 }

@@ -9,11 +9,19 @@ import (
 
 const jsonHex = "0123456789abcdef"
 
-// appendJSONString appends s as a quoted RFC 8259 JSON string.
-func appendJSONString(dst []byte, s string) []byte {
-	dst = append(dst, '"')
+// appendJSONEscaped appends s escaped for a JSON string body (without the
+// surrounding quotes). Runs of characters that need no escaping are copied in
+// one append; only the rare escaped characters are emitted individually.
+func appendJSONEscaped(dst []byte, s string) []byte {
+	start := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		if c >= 0x20 && c != '"' && c != '\\' {
+			continue
+		}
+		if i > start {
+			dst = append(dst, s[start:i]...)
+		}
 		switch c {
 		case '"':
 			dst = append(dst, `\"`...)
@@ -30,36 +38,66 @@ func appendJSONString(dst []byte, s string) []byte {
 		case '\f':
 			dst = append(dst, `\f`...)
 		default:
-			if c < 0x20 {
-				dst = append(dst, `\u00`...)
-				dst = append(dst, jsonHex[c>>4], jsonHex[c&0x0f])
-			} else {
-				dst = append(dst, c)
-			}
+			dst = append(dst, `\u00`...)
+			dst = append(dst, jsonHex[c>>4], jsonHex[c&0x0f])
 		}
+		start = i + 1
 	}
-	dst = append(dst, '"')
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
 	return dst
 }
 
+// appendJSONString appends s as a quoted RFC 8259 JSON string.
+func appendJSONString(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	dst = appendJSONEscaped(dst, s)
+	return append(dst, '"')
+}
+
+// appendJSONMemberName appends the RFC 7951 member name for q (module-qualified
+// at the document top level or when the module differs from the parent) as a
+// quoted JSON string without building an intermediate Go string.
+func appendJSONMemberName(dst []byte, q model.QName, parentModule string, topLevel bool) []byte {
+	dst = append(dst, '"')
+	if topLevel || q.Module == "" || q.Module != parentModule {
+		if q.Module != "" {
+			dst = appendJSONEscaped(dst, q.Module)
+			dst = append(dst, ':')
+		}
+		dst = appendJSONEscaped(dst, q.Name)
+	} else {
+		dst = appendJSONEscaped(dst, q.Name)
+	}
+	return append(dst, '"')
+}
+
 type jsonEncoder struct {
-	c       *Codec
-	buf     []byte
-	opts    api.EncodeOptions
-	content model.ContentFilter
+	c         *Codec
+	buf       []byte
+	opts      api.EncodeOptions
+	content   model.ContentFilter
+	lastDef   *model.SchemaNode
+	lastOrder *childOrder
+}
+
+func (e *jsonEncoder) orderFor(def *model.SchemaNode) *childOrder {
+	if def == e.lastDef {
+		return e.lastOrder
+	}
+	var co *childOrder
+	if def != nil && e.c != nil && e.c.kids != nil {
+		co = e.c.kids[def]
+	}
+	e.lastDef, e.lastOrder = def, co
+	return co
 }
 
 func (e *jsonEncoder) indent(depth int) {
 	for i := 0; i < depth; i++ {
 		e.buf = append(e.buf, ' ', ' ')
 	}
-}
-
-func memberKey(q model.QName, parentModule string, topLevel bool) string {
-	if topLevel || q.Module == "" || q.Module != parentModule {
-		return q.String()
-	}
-	return q.Name
 }
 
 func (e *jsonEncoder) encodeTree(t *model.Tree) *model.Error {
@@ -135,7 +173,7 @@ func (e *jsonEncoder) writeRootWrapper(q model.QName, writeValue func() *model.E
 		e.buf = append(e.buf, '\n')
 		e.indent(1)
 	}
-	e.buf = appendJSONString(e.buf, q.String())
+	e.buf = appendJSONMemberName(e.buf, q, "", true)
 	e.buf = append(e.buf, ':')
 	if e.opts.Pretty {
 		e.buf = append(e.buf, ' ')
@@ -155,14 +193,14 @@ func (e *jsonEncoder) writeObjectMembers(node *model.Node, parentDef *model.Sche
 	e.buf = append(e.buf, '{')
 	emitted := 0
 	var firstErr *model.Error
-	forEachChild(node, parentDef, func(cd *model.SchemaNode, ch *model.Node) bool {
+	forEachChild(node, parentDef, e.orderFor(parentDef), func(cd *model.SchemaNode, ch *model.Node) bool {
 		if ch == nil {
 			return true
 		}
 		if cd == nil {
 			cd = ch.Def
 		}
-		if !nodeVisible(ch, e.content) {
+		if e.content != model.ContentAll && !nodeVisible(ch, e.content) {
 			return true
 		}
 		q := ch.QName
@@ -176,7 +214,7 @@ func (e *jsonEncoder) writeObjectMembers(node *model.Node, parentDef *model.Sche
 			e.buf = append(e.buf, '\n')
 			e.indent(depth + 1)
 		}
-		e.buf = appendJSONString(e.buf, memberKey(q, parentModule, topLevel))
+		e.buf = appendJSONMemberName(e.buf, q, parentModule, topLevel)
 		e.buf = append(e.buf, ':')
 		if e.opts.Pretty {
 			e.buf = append(e.buf, ' ')
@@ -223,7 +261,7 @@ func (e *jsonEncoder) writeListArray(def *model.SchemaNode, module string, entri
 	e.buf = append(e.buf, '[')
 	emitted := 0
 	for _, entry := range entries {
-		if entry == nil || !nodeVisible(entry, e.content) {
+		if entry == nil || (e.content != model.ContentAll && !nodeVisible(entry, e.content)) {
 			continue
 		}
 		if emitted > 0 {

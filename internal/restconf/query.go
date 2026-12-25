@@ -20,11 +20,15 @@ type getParams struct {
 
 // parseGetParams parses and validates the GET query string. Unknown query
 // parameters are ignored (RFC 8040 extensibility).
+// defaultGetParams is the immutable parameter set for a GET without a query
+// string. Callers only read it, so it can be shared across requests.
+var defaultGetParams = &getParams{content: model.ContentAll}
+
 func parseGetParams(rawQuery string) (*getParams, *model.Error) {
-	p := &getParams{content: model.ContentAll}
 	if rawQuery == "" {
-		return p, nil
+		return defaultGetParams, nil
 	}
+	p := &getParams{content: model.ContentAll}
 	vals, err := url.ParseQuery(rawQuery)
 	if err != nil {
 		return nil, errProtocol(model.TagMalformedMessage, "invalid query string")

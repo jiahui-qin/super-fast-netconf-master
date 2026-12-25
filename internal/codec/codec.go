@@ -24,6 +24,79 @@ type Codec struct {
 	schema    *model.Schema
 	modByName map[string]*model.Module
 	modByNS   map[string]*model.Module
+	kids      map[*model.SchemaNode]*childOrder
+}
+
+// childOrder is the flattened, declaration-ordered list of direct data
+// children of a schema node (looking through choice/case). It lets encoders
+// visit a compiled tree's children in schema order without hashing QNames or
+// re-walking the schema on every node. index is nil for small child sets and
+// linear search is cheaper than a map lookup.
+type childOrder struct {
+	children []*model.SchemaNode
+	index    map[*model.SchemaNode]int
+}
+
+func (co *childOrder) indexOf(d *model.SchemaNode) int {
+	if co.index != nil {
+		if i, ok := co.index[d]; ok {
+			return i
+		}
+		return -1
+	}
+	for i, sd := range co.children {
+		if sd == d {
+			return i
+		}
+	}
+	return -1
+}
+
+func buildChildOrder(def *model.SchemaNode) *childOrder {
+	if def == nil {
+		return nil
+	}
+	var list []*model.SchemaNode
+	seenQ := map[model.QName]bool{}
+	var walk func([]*model.SchemaNode) bool
+	walk = func(nodes []*model.SchemaNode) bool {
+		for _, sd := range nodes {
+			if sd == nil {
+				continue
+			}
+			switch sd.Kind {
+			case model.SchemaChoice, model.SchemaCase:
+				if !walk(sd.Children) {
+					return false
+				}
+			case model.SchemaInput, model.SchemaOutput:
+				continue
+			default:
+				if !sd.Kind.IsData() {
+					continue
+				}
+				if seenQ[sd.QName] {
+					// Ambiguous hand-built schema: let forEachChild take the
+					// general schema-walk path.
+					return false
+				}
+				seenQ[sd.QName] = true
+				list = append(list, sd)
+			}
+		}
+		return true
+	}
+	if !walk(def.Children) || len(list) == 0 {
+		return nil
+	}
+	co := &childOrder{children: list}
+	if len(list) > 32 {
+		co.index = make(map[*model.SchemaNode]int, len(list))
+		for i, sd := range list {
+			co.index[sd] = i
+		}
+	}
+	return co
 }
 
 // New returns a Codec bound to schema.
@@ -65,7 +138,44 @@ func New(schema *model.Schema) *Codec {
 			}
 		}
 	}
+	c.buildChildOrders()
 	return c
+}
+
+func (c *Codec) buildChildOrders() {
+	if c.schema == nil {
+		return
+	}
+	c.kids = make(map[*model.SchemaNode]*childOrder)
+	seen := make(map[*model.SchemaNode]bool)
+	var walk func(*model.SchemaNode)
+	walk = func(n *model.SchemaNode) {
+		if n == nil || seen[n] {
+			return
+		}
+		seen[n] = true
+		if co := buildChildOrder(n); co != nil {
+			c.kids[n] = co
+		}
+		for _, ch := range n.Children {
+			walk(ch)
+		}
+		for _, a := range n.Actions {
+			walk(a)
+		}
+		for _, nf := range n.Notifications {
+			walk(nf)
+		}
+	}
+	for _, n := range c.schema.Data {
+		walk(n)
+	}
+	for _, n := range c.schema.RPCs {
+		walk(n)
+	}
+	for _, n := range c.schema.Notifications {
+		walk(n)
+	}
 }
 
 var _ api.Codec = (*Codec)(nil)

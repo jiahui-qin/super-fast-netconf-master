@@ -35,8 +35,9 @@ type session struct {
 	sub        api.Subscription
 	subscribed bool
 
-	writeMu sync.Mutex
-	chunked bool
+	writeMu    sync.Mutex
+	chunked    bool
+	writeTimer *time.Timer
 
 	fr  *frameReader
 	out *outBuf
@@ -47,7 +48,7 @@ type session struct {
 
 func newSession(srv *Server, id uint32, conn *ssh.ServerConn) *session {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &session{
+	s := &session{
 		srv:    srv,
 		svc:    srv.svc,
 		id:     id,
@@ -57,6 +58,11 @@ func newSession(srv *Server, id uint32, conn *ssh.ServerConn) *session {
 		cancel: cancel,
 		done:   make(chan struct{}),
 	}
+	// Reused for every outbound frame so the per-write timeout does not
+	// allocate a new timer on each RPC.
+	s.writeTimer = time.AfterFunc(DefaultWriteTimeout, s.close)
+	s.writeTimer.Stop()
+	return s
 }
 
 func (s *session) attachChannel(ch ssh.Channel) bool {
@@ -135,6 +141,9 @@ func (s *session) close() {
 		ch := s.ch
 		s.mu.Unlock()
 		s.cancel()
+		if s.writeTimer != nil {
+			s.writeTimer.Stop()
+		}
 		s.releaseResources()
 		if ch != nil {
 			_ = ch.Close()
@@ -313,7 +322,11 @@ func (s *session) writeFrame(frame []byte) error {
 	if closed || ch == nil {
 		return net.ErrClosed
 	}
-	timer := time.AfterFunc(DefaultWriteTimeout, func() { s.close() })
+	timer := s.writeTimer
+	if timer == nil {
+		timer = time.AfterFunc(DefaultWriteTimeout, s.close)
+	}
+	timer.Reset(DefaultWriteTimeout)
 	_, err := ch.Write(frame)
 	if !timer.Stop() {
 		return net.ErrClosed

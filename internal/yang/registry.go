@@ -94,11 +94,21 @@ func (r *Registry) Extensions() []*Extension {
 // HasDefault/Defaults to canonical lexical values via
 // internal/value.ParseDefault(schema, t, moduleName, prefixes, lexical).
 func (r *Registry) Load(dirs ...string) error {
-	units, err := loadEmbeddedUnits()
+	// Parse directory units first so embedded files that are byte-identical
+	// to a directory override can be skipped instead of parsed twice. When no
+	// directory is supplied the embedded set is loaded as before.
+	dirUnits, err := loadDirUnits(dirs)
 	if err != nil {
 		return err
 	}
-	dirUnits, err := loadDirUnits(dirs)
+	var skip map[string]struct{}
+	if len(dirUnits) > 0 {
+		skip = make(map[string]struct{}, len(dirUnits))
+		for _, u := range dirUnits {
+			skip[u.src] = struct{}{}
+		}
+	}
+	units, err := loadEmbeddedUnits(skip)
 	if err != nil {
 		return err
 	}

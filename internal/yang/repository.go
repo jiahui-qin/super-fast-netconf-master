@@ -59,7 +59,7 @@ func parseUnit(origin, src string, fromDir bool) (*fileUnit, *Error) {
 	return u, nil
 }
 
-func loadEmbeddedUnits() ([]*fileUnit, *Error) {
+func loadEmbeddedUnits(skip map[string]struct{}) ([]*fileUnit, *Error) {
 	var units []*fileUnit
 	for _, dir := range []string{"std", "examples"} {
 		info, err := fs.Stat(models.Builtin, dir)
@@ -76,6 +76,13 @@ func loadEmbeddedUnits() ([]*fileUnit, *Error) {
 			b, rerr := fs.ReadFile(models.Builtin, p)
 			if rerr != nil {
 				return rerr
+			}
+			if skip != nil {
+				// A directory file with identical source overrides this
+				// embedded unit; the directory copy is already parsed.
+				if _, ok := skip[string(b)]; ok {
+					return nil
+				}
 			}
 			u, perr := parseUnit("embedded:"+p, string(b), false)
 			if perr != nil {

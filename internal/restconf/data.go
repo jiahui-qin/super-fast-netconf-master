@@ -35,6 +35,27 @@ func (s *Server) handleData(w http.ResponseWriter, r *http.Request, raw string) 
 	}
 }
 
+// mergedRootEntry caches one config/state root merge.
+type mergedRoot struct {
+	cfg    *model.Node
+	state  *model.Node
+	merged *model.Node
+}
+
+// mergedRoot returns mergeRoots(cfg, state), reusing the last result when both
+// immutable roots are unchanged (the common case for repeated GETs).
+func (s *Server) mergedRoot(cfg, state *model.Node) *model.Node {
+	if state == nil {
+		return cfg
+	}
+	if e := s.merged.Load(); e != nil && e.cfg == cfg && e.state == state {
+		return e.merged
+	}
+	m := mergeRoots(cfg, state)
+	s.merged.Store(&mergedRoot{cfg: cfg, state: state, merged: m})
+	return m
+}
+
 // stateRoot returns the synthesized state tree's virtual root or nil.
 func (s *Server) stateRoot() *model.Node {
 	if s.svc.State == nil {
@@ -127,8 +148,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, raw string) {
 			s.writeError(w, enc, err, 0, "")
 			return
 		}
-		state := s.stateRoot()
-		full = mergeRoots(cfgRoot, state)
+		full = s.mergedRoot(cfgRoot, s.stateRoot())
 	}
 	rootTarget := len(pp.path) == 0
 	target, found := lookupTarget(full, pp)

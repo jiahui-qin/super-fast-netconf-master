@@ -145,6 +145,20 @@ func (l *lexer) next() (token, *Error) {
 // styles strip leading whitespace on continuation lines up to the column of
 // the opening quote.
 func (l *lexer) readQuoted(quote byte, openLine, openCol int) (string, *Error) {
+	// Fast path: a single-line string with no escapes (and, for double-quoted
+	// strings, no backslash) is exactly the source slice between the quotes.
+	start := l.pos + 1
+	for i := start; i < len(l.src); i++ {
+		c := l.src[i]
+		if c == quote {
+			l.pos = i + 1
+			l.col = openCol + (i - start) + 2
+			return l.src[start:i], nil
+		}
+		if c == '\n' || c == '\r' || (quote == '"' && c == '\\') {
+			break
+		}
+	}
 	l.advanceByte() // opening quote
 	var b strings.Builder
 	for {
@@ -369,11 +383,14 @@ func (p *parser) parseArgument() (string, bool, *Error) {
 		return "", false, parseErr(p.l.origin, p.tok.line, p.tok.col, "expected argument, got %q", tokenDesc(p.tok))
 	}
 	first := p.tok
-	var b strings.Builder
-	b.WriteString(first.text)
 	if err := p.advance(); err != nil {
 		return "", false, err
 	}
+	if p.tok.kind != tokWord || p.tok.text != "+" {
+		return first.text, true, nil
+	}
+	var b strings.Builder
+	b.WriteString(first.text)
 	for p.tok.kind == tokWord && p.tok.text == "+" {
 		plusLine, plusCol := p.tok.line, p.tok.col
 		if err := p.advance(); err != nil {

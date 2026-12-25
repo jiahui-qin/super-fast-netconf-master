@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"sync"
 
 	"lighty-go/internal/model"
 )
@@ -17,6 +18,37 @@ type limitBuffer struct {
 	buf []byte
 	max int
 	err error
+}
+
+// maxPooledLimitBuf bounds retained response buffers; larger responses are
+// left to the GC instead of pinning them in the pool.
+const maxPooledLimitBuf = 64 << 10
+
+var limitBufPool = sync.Pool{
+	New: func() any { return &limitBuffer{buf: make([]byte, 0, 4096)} },
+}
+
+func acquireLimitBuffer(max int) *limitBuffer {
+	var b *limitBuffer
+	if v := limitBufPool.Get(); v != nil {
+		b = v.(*limitBuffer)
+		b.buf = b.buf[:0]
+		b.err = nil
+	} else {
+		b = &limitBuffer{buf: make([]byte, 0, 4096)}
+	}
+	b.max = max
+	return b
+}
+
+func releaseLimitBuffer(b *limitBuffer) {
+	if b == nil || cap(b.buf) > maxPooledLimitBuf {
+		return
+	}
+	b.buf = b.buf[:0]
+	b.err = nil
+	b.max = 0
+	limitBufPool.Put(b)
 }
 
 func newLimitBuffer(max int) *limitBuffer {

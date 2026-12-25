@@ -136,6 +136,42 @@ func rawTagName(raw []byte) string {
 	return string(raw[start:i])
 }
 
+// rawTagParts extracts the raw prefix and local name bytes from a start tag
+// slice starting with '<'. It avoids allocating strings for unqualified names
+// and lets callers compare the local name against the decoder's token name.
+func rawTagParts(raw []byte) (prefix string, local []byte, ok bool) {
+	i := 1
+	for i < len(raw) && isXMLSpace(raw[i]) {
+		i++
+	}
+	start := i
+	for i < len(raw) && !isXMLSpace(raw[i]) && raw[i] != '/' && raw[i] != '>' {
+		i++
+	}
+	if i == start {
+		return "", nil, false
+	}
+	name := raw[start:i]
+	for j := 0; j < len(name); j++ {
+		if name[j] == ':' {
+			return string(name[:j]), name[j+1:], true
+		}
+	}
+	return "", name, true
+}
+
+func equalStringBytes(b []byte, s string) bool {
+	if len(b) != len(s) {
+		return false
+	}
+	for i := range b {
+		if b[i] != s[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // parseXML parses a complete XML document into a namespace-resolved DOM. It
 // rejects DTD directives (no XXE), multiple roots, non-whitespace text outside
 // the root and unbound namespace prefixes (including on attributes).
@@ -143,14 +179,36 @@ func parseXML(data []byte) (*xmlNode, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = true
 
+	// Bound the number of start elements so all xmlNode values can live in a
+	// single arena allocation and returned parent/child pointers stay stable.
+	est := 0
+	for i := 0; i < len(data); i++ {
+		if data[i] != '<' || i+1 >= len(data) {
+			continue
+		}
+		switch data[i+1] {
+		case '/', '!', '?':
+		default:
+			est++
+		}
+	}
+	nodes := make([]xmlNode, 0, est)
+
 	var root *xmlNode
-	var stack []*xmlNode
-	var starts []int64
+	var stackArr [8]*xmlNode
+	stack := stackArr[:0]
+	var startsArr [8]int64
+	starts := startsArr[:0]
+	var prefixesArr [8]string
+	prefixes := prefixesArr[:0]
 	rootClosed := false
 
 	for {
 		prev := dec.InputOffset()
-		tok, err := dec.Token()
+		// RawToken skips the decoder's own namespace translation and element
+		// matching; parseXML resolves namespaces strictly itself below and
+		// checks end tags against the recorded start prefix/local name.
+		tok, err := dec.RawToken()
 		if err != nil {
 			if err == io.EOF && root != nil && rootClosed && len(stack) == 0 {
 				return root, nil
@@ -166,7 +224,11 @@ func parseXML(data []byte) (*xmlNode, error) {
 			if len(stack) > 0 {
 				parent = stack[len(stack)-1]
 			}
-			node := &xmlNode{Local: t.Name.Local, parent: parent}
+			if len(nodes) == cap(nodes) {
+				return nil, errors.New("malformed XML document")
+			}
+			nodes = append(nodes, xmlNode{Local: t.Name.Local, parent: parent})
+			node := &nodes[len(nodes)-1]
 			cur := dec.InputOffset()
 			rawStart := data[prev:cur]
 			// Collect namespace declarations from this start tag.
@@ -181,9 +243,15 @@ func parseXML(data []byte) (*xmlNode, error) {
 			// Resolve the element's namespace from the raw prefix (Go leaves an
 			// unbound prefix in t.Name.Space; raw parsing distinguishes an
 			// unbound prefix from a real namespace URI).
-			prefix, rawLocal := splitRawQName(rawTagName(rawStart))
-			if rawLocal != "" && rawLocal != t.Name.Local {
-				return nil, fmt.Errorf("malformed element name %q", rawLocal)
+			prefix, rawLocal, rawOK := rawTagParts(rawStart)
+			if !rawOK {
+				return nil, errors.New("malformed element name")
+			}
+			if len(rawLocal) > 0 && !equalStringBytes(rawLocal, t.Name.Local) {
+				return nil, fmt.Errorf("malformed element name %q", string(rawLocal))
+			}
+			if t.Name.Space != prefix {
+				return nil, fmt.Errorf("malformed element name %q", string(rawLocal))
 			}
 			if prefix != "" {
 				uri, ok := node.lookupPrefix(prefix, node.decls)
@@ -195,14 +263,23 @@ func parseXML(data []byte) (*xmlNode, error) {
 				uri, _ := node.lookupPrefix("", node.decls)
 				node.Space = uri
 			}
-			// Resolve non-xmlns attributes.
+			// Resolve non-xmlns attributes. RawToken leaves the raw prefix in
+			// Name.Space; resolve it against the in-scope declarations.
 			for _, a := range t.Attr {
 				if (a.Name.Space == "" && a.Name.Local == "xmlns") || a.Name.Space == "xmlns" || a.Name.Space == xmlnsNS {
 					continue
 				}
-				space, aerr := resolveAttrSpace(node, a.Name.Space)
-				if aerr != nil {
-					return nil, aerr
+				space := ""
+				if a.Name.Space != "" {
+					if a.Name.Space == "xml" {
+						space = xmlnsXML
+					} else {
+						uri, ok := node.lookupPrefix(a.Name.Space, node.decls)
+						if !ok {
+							return nil, fmt.Errorf("unbound namespace prefix %q", a.Name.Space)
+						}
+						space = uri
+					}
 				}
 				node.Attrs = append(node.Attrs, xmlAttr{Space: space, Local: a.Name.Local, Value: a.Value})
 			}
@@ -214,19 +291,36 @@ func parseXML(data []byte) (*xmlNode, error) {
 			} else {
 				parent.Children = append(parent.Children, node)
 			}
+			if len(stack) == cap(stack) {
+				ncap := cap(stack) * 2
+				if ncap < 8 {
+					ncap = 8
+				}
+				newStack := make([]*xmlNode, len(stack), ncap)
+				copy(newStack, stack)
+				stack = newStack
+				newStarts := make([]int64, len(starts), ncap)
+				copy(newStarts, starts)
+				starts = newStarts
+				newPrefixes := make([]string, len(prefixes), ncap)
+				copy(newPrefixes, prefixes)
+				prefixes = newPrefixes
+			}
 			stack = append(stack, node)
 			starts = append(starts, prev)
+			prefixes = append(prefixes, prefix)
 		case xml.EndElement:
 			if len(stack) == 0 {
 				return nil, fmt.Errorf("unexpected end element </%s>", t.Name.Local)
 			}
 			top := stack[len(stack)-1]
-			if top.Local != t.Name.Local {
+			if top.Local != t.Name.Local || prefixes[len(prefixes)-1] != t.Name.Space {
 				return nil, fmt.Errorf("mismatched end element </%s> for <%s>", t.Name.Local, top.Local)
 			}
 			top.Raw = data[starts[len(starts)-1]:dec.InputOffset()]
 			stack = stack[:len(stack)-1]
 			starts = starts[:len(starts)-1]
+			prefixes = prefixes[:len(prefixes)-1]
 			if len(stack) == 0 {
 				rootClosed = true
 			}
