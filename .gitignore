@@ -1,0 +1,14 @@
+# Read-only upstream reference (never commit)
+/reference/
+
+# Build outputs
+/bin/
+*.test
+*.out
+coverage.*
+
+# Tooling state
+.zcode/
+
+# OS noise
+.DS_Store
