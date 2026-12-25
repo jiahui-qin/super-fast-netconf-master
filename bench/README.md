@@ -1,21 +1,26 @@
 # bench/
 
-Benchmark harness for lighty-go. Entry point: `bash scripts/bench.sh` from the
+Benchmark harness for lighty-go. Owner: W8 (benchmark & e2e workstream,
+docs/ARCH.md §2.2/§12.1). Entry point: `bash scripts/bench.sh` from the
 repository root. The authoritative contract and measurement definitions live in
-`docs/ARCH.md` §"Benchmark contract and methodology"; this file is the quick
-reference.
+`docs/ARCH.md` §10; this file is the quick reference.
 
 ## Files
 
 - `loadgen/main.go` — Go load generator built to `bin/lighty-bench`
   (NETCONF-over-SSH `get-config` and RESTCONF `GET` workers). Foundation stub.
-- `data/seed.json` (planned) — fixed dataset PUT to the server before load
-  measurement. Required for a meaningful benchmark run.
-- `harness.py` — measurement orchestration invoked by `scripts/bench.sh`.
+- `harness.py` — measurement orchestration invoked by `scripts/bench.sh`
+  (implemented; see contract below).
+- `test_harness.py` — reproducible self-test of `harness.py` with dummy
+  binaries, runnable in CI via `python3 bench/test_harness.py` or
+  `make test-harness`.
+- `data/seed.json` (planned M4) — fixed dataset PUT before load measurement
+  (`example-system:system` JSON, ~32 interfaces). Required for a real run.
 
 ## Output contract
 
-`bash scripts/bench.sh` ends with these six lines, in this order, on stdout:
+`bash scripts/bench.sh` ends with exactly these six lines on stdout, in order
+(no other stdout content):
 
 ```
 METRIC startup_ms=<float>
@@ -26,11 +31,17 @@ METRIC restconf_rps=<float>
 METRIC yang_parse_ms=<float>
 ```
 
-Each value is the median of `BENCH_REPEAT` / `BENCH_LOAD_REPEAT` repetitions
-(defaults 5 and 3). Diagnostics go to stderr. The script exits non-zero and
-prints no `METRIC` lines if any measurement fails.
+`startup_ms`, `rss_mb`, `yang_parse_ms` are medians of `BENCH_REPEAT` runs
+(default 5); `netconf_rps` and `restconf_rps` are medians of
+`BENCH_LOAD_REPEAT` runs (default 3); `binary_mb` is a deterministic single
+stat. Diagnostics go to stderr. The script exits non-zero and prints **no**
+`METRIC` lines if any measurement fails. Measurement definitions per metric are
+in `docs/ARCH.md` §10.3 and the docstring of `harness.py`.
 
-## Tunables (environment)
+Readiness is matched exactly: stdout must contain the line `LIGHTY READY` with
+no surrounding whitespace (`harness.py` rejects `" LIGHTY READY"`).
+
+## Tunables (environment; synced with harness.py)
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -43,16 +54,33 @@ prints no `METRIC` lines if any measurement fails.
 | BENCH_MODELS | models | directory passed to `--models` |
 | BENCH_NETCONF_ADDR | 127.0.0.1:18300 | NETCONF listen address for bench runs |
 | BENCH_RESTCONF_ADDR | 127.0.0.1:18181 | RESTCONF listen address for bench runs |
+| BENCH_USERNAME | admin | credentials passed to serve/loadgen/seed |
+| BENCH_PASSWORD | admin | credentials passed to serve/loadgen/seed |
+| BENCH_SEED_JSON | bench/data/seed.json | seed dataset PUT before load runs |
+| BENCH_SEED_PATH | /restconf/data/example-system:system | seed PUT target |
+| BENCH_REST_PATH | /restconf/data/example-system:system | RESTCONF GET path for loadgen |
+| BENCH_READY_TIMEOUT | 10 | seconds to wait for `LIGHTY READY` |
+| BENCH_RSS_SETTLE | 0.25 | seconds between READY and VmRSS sample |
+| BENCH_SKIP_BUILD | 0 | set 1 in scripts/bench.sh to reuse existing binaries |
+| LIGHTY_BIN | bin/lighty | harness binary override (self-tests) |
+| LOADGEN_BIN | bin/lighty-bench | harness loadgen override (self-tests) |
 
 Benchmark ports differ from the CLI example (8300/8181) to avoid colliding
 with a developer instance.
 
-## loadgen output contract
+## loadgen contract
 
-`bin/lighty-bench` prints exactly one line to stdout:
-
-```
-rps=<float> ok=<n> errors=<n> seconds=<s>
-```
-
-and exits 0 only if `errors == 0` and `ok > 0`.
+- NETCONF: SSH password auth (`--username`/`--password`), opens SSH channel
+  `subsystem netconf` (RFC 6242 §4.1), reads the server hello (EOM framing),
+  sends a client hello advertising `urn:ietf:params:netconf:base:1.0` and
+  `urn:ietf:params:netconf:base:1.1` (chunked framing is then used), and sends
+  `get-config` (source running, no filter) synchronously, one outstanding
+  request per session. Default ephemeral host key: uses
+  `ssh.InsecureIgnoreHostKey()` (benchmark-only; the server accepts subsystem
+  `netconf`; see docs/ARCH.md §9.1).
+- RESTCONF: HTTP/1.1 keep-alive workers with HTTP Basic auth, `GET --path`
+  with `Accept: application/yang-data+json`, counting 200 responses.
+- stdout carries exactly one line:
+  `rps=<float> ok=<n> errors=<n> seconds=<s>` (diagnostics to stderr).
+- exits 0 only if `errors == 0` and `ok > 0`; exit 1 otherwise; exit 2 on usage
+  errors. Harness logs this full line to stderr for auditability.

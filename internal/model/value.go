@@ -38,7 +38,10 @@ const (
 	// KindInstanceID covers instance-identifier (canonical form uses
 	// "module:name" path steps and schema key order).
 	KindInstanceID
-	// KindLeafRef covers leafref (canonical form is the target type's lexical form).
+	// KindLeafRef is reserved for an unresolved leafref. Compiled leafref
+	// types always have Type.LeafRefTarget set, and internal/value.Parse /
+	// Validate return a Value with the *target type's* Kind and canonical form
+	// (RFC 7951 §6.1), so KindLeafRef is never produced for compiled schemas.
 	KindLeafRef
 	// KindAny covers anydata/anyxml opaque leaves.
 	KindAny
@@ -95,12 +98,18 @@ func (k ValueKind) IsNumber() bool {
 //   - KindBinary:  standard base64 with padding.
 //   - KindBits:    bit names separated by single spaces, ascending position order.
 //   - KindEnum:    enum name.
-//   - KindIdentityRef / KindInstanceID / KindLeafRef / KindAny:
+//   - KindIdentityRef / KindInstanceID / KindAny:
 //     module-name-qualified lexical form ("module:name").
+//   - KindLeafRef: never produced for compiled schemas; leafref values use the
+//     resolved target type's Kind and canonical form (e.g. a leafref to a
+//     uint32 is KindUint and encodes as a JSON number).
 //
 // Value is comparable with ==; equality is canonical-form equality.
 // For a union, Kind reflects the member type selected during decoding so that
 // JSON numbers/booleans round-trip correctly.
+//
+// Values must be constructed with internal/value.Parse / ParseJSON / Validate;
+// hand-built Values are only valid in tests.
 type Value struct {
 	Kind ValueKind
 	Str  string

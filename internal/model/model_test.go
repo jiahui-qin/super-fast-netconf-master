@@ -2,7 +2,9 @@ package model
 
 import (
 	"errors"
+	"strings"
 	"testing"
+	"unsafe"
 )
 
 func TestQName(t *testing.T) {
@@ -67,6 +69,12 @@ func TestPathStringAndClone(t *testing.T) {
 	pl := Path{{QName: QName{Module: "exsys", Name: "dns-server"}, Value: &lv}}
 	if got, want := pl.String(), "/exsys:dns-server[.='1.1.1.1']"; got != want {
 		t.Fatalf("leaf-list Path.String() = %q, want %q", got, want)
+	}
+	// Key values escape backslash and single quote deterministically.
+	weird := StringValue(`a'b\c`)
+	pq := Path{{QName: QName{Module: "exsys", Name: "interface"}, Keys: []KeyValue{{QName: QName{Module: "exsys", Name: "name"}, Value: weird}}}}
+	if got, want := pq.String(), `/exsys:interface[exsys:name='a\'b\\c']`; got != want {
+		t.Fatalf("escaped Path.String() = %q, want %q", got, want)
 	}
 }
 
@@ -168,6 +176,14 @@ func TestSchemaHelpers(t *testing.T) {
 	if s.DerivesFrom(QName{Module: "exsys", Name: "unknown"}, base) {
 		t.Fatal("DerivesFrom(unknown) = true")
 	}
+	// Unknown identities are false even when q == base.
+	unk := QName{Module: "exsys", Name: "unknown"}
+	if s.DerivesFrom(unk, unk) {
+		t.Fatal("DerivesFrom(unknown, same unknown) = true, want false")
+	}
+	if !s.DerivesFrom(base, base) {
+		t.Fatal("DerivesFrom(known base, base) = false, want true")
+	}
 
 	cont := &SchemaNode{QName: QName{Module: "exsys", Name: "system"}, Kind: SchemaContainer}
 	leaf := &SchemaNode{QName: QName{Module: "exsys", Name: "hostname"}, Kind: SchemaLeaf, Parent: cont}
@@ -177,5 +193,21 @@ func TestSchemaHelpers(t *testing.T) {
 	}
 	if cont.Child(QName{Module: "exsys", Name: "missing"}) != nil {
 		t.Fatal("Child(missing) != nil")
+	}
+}
+
+// TestMemoryFootprint records the actual struct sizes used to derive the
+// memory budget in docs/ARCH.md §3.6 (run with -v to see the numbers).
+func TestMemoryFootprint(t *testing.T) {
+	node := int(unsafe.Sizeof(Node{}))
+	pathStep := int(unsafe.Sizeof(PathStep{}))
+	qname := int(unsafe.Sizeof(QName{}))
+	value := int(unsafe.Sizeof(Value{}))
+	t.Logf("sizeof: Node=%d PathStep=%d QName=%d Value=%d", node, pathStep, qname, value)
+	if node < 128 || node > 256 {
+		t.Fatalf("Node size %d outside expected 128..256; update docs/ARCH.md §3.6", node)
+	}
+	if strings.TrimSpace(NewTree().Root.QName.String()) != "" {
+		t.Fatal("virtual root QName should be empty")
 	}
 }

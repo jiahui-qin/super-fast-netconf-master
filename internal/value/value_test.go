@@ -1,0 +1,395 @@
+package value
+
+import (
+	"regexp"
+	"testing"
+
+	"lighty-go/internal/model"
+)
+
+func mustParse(t *testing.T, s *model.Schema, typ *model.Type, lexical string) model.Value {
+	t.Helper()
+	v, err := Parse(s, typ, lexical)
+	if err != nil {
+		t.Fatalf("Parse(%q) failed: %v", lexical, err)
+	}
+	return v
+}
+
+func wantInvalid(t *testing.T, err *model.Error, what string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s: expected invalid-value error, got nil", what)
+	}
+	if err.Tag != model.TagInvalidValue {
+		t.Fatalf("%s: tag = %s (%s), want invalid-value", what, err.Tag, err.Message)
+	}
+}
+
+func testTypes() map[string]*model.Type {
+	base := model.QName{Module: "exsys", Name: "interface-type"}
+	str := &model.Type{
+		Kind:     model.TypeString,
+		Lengths:  []model.Range{{Min: "2", Max: "5"}},
+		Patterns: []model.Pattern{{Expr: `^[a-z]+$`, Re: regexp.MustCompile(`^[a-z]+$`)}},
+	}
+	int8t := &model.Type{Kind: model.TypeInt8, Ranges: []model.Range{{Min: "-10", Max: "10"}}}
+	uint16t := &model.Type{Kind: model.TypeUint16, Ranges: []model.Range{{Min: "1", Max: "1000"}}}
+	uint32t := &model.Type{Kind: model.TypeUint32}
+	bools := &model.Type{Kind: model.TypeBoolean}
+	decimal := &model.Type{Kind: model.TypeDecimal64, FractionDigits: 2, Ranges: []model.Range{{Min: "0.00", Max: "100.00"}}}
+	binary := &model.Type{Kind: model.TypeBinary, Lengths: []model.Range{{Min: "0", Max: "4"}}}
+	bits := &model.Type{Kind: model.TypeBits, Bits: []model.Bit{{Name: "autoneg", Position: 0}, {Name: "flow-control", Position: 1}, {Name: "jumbo", Position: 2}}}
+	enum := &model.Type{Kind: model.TypeEnumeration, Enums: []model.Enum{{Name: "up", Value: 0}, {Name: "down", Value: 1}, {Name: "testing", Value: 2}}}
+	idref := &model.Type{Kind: model.TypeIdentityRef, IdentityBases: []model.QName{base}}
+	inverted := &model.Type{
+		Kind:     model.TypeString,
+		Patterns: []model.Pattern{{Expr: `^bad$`, Re: regexp.MustCompile(`^bad$`), Inverted: true}},
+	}
+
+	return map[string]*model.Type{
+		"string": str, "int8": int8t, "uint16": uint16t, "uint32": uint32t,
+		"bool": bools, "decimal": decimal, "binary": binary, "bits": bits,
+		"enum": enum, "identityref": idref, "inverted": inverted,
+	}
+}
+
+func testSchema(types map[string]*model.Type) *model.Schema {
+	base := model.QName{Module: "exsys", Name: "interface-type"}
+	eth := model.QName{Module: "exsys", Name: "ethernet"}
+	fast := model.QName{Module: "exsys", Name: "ethernet-fast"}
+
+	targetEnum := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "target-enum"}, Kind: model.SchemaLeaf, Config: true, Type: types["enum"]}
+	targetBool := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "target-bool"}, Kind: model.SchemaLeaf, Config: true, Type: types["bool"]}
+	target := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "target"}, Kind: model.SchemaLeaf, Config: true, Type: types["uint32"]}
+
+	leafRefUint := &model.Type{Kind: model.TypeLeafRef, LeafRefPath: "/exsys:target", LeafRefTarget: target}
+	leafRefEnum := &model.Type{Kind: model.TypeLeafRef, LeafRefPath: "/exsys:target-enum", LeafRefTarget: targetEnum}
+	leafRefBool := &model.Type{Kind: model.TypeLeafRef, LeafRefPath: "/exsys:target-bool", LeafRefTarget: targetBool}
+
+	// Instance-identifier schema: /exsys:system/{hostname, interface[name]/mtu, interface[name]/vlan[id]/state, dns-server[.], ...}
+	plainString := &model.Type{Kind: model.TypeString}
+	nameLeaf := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "name"}, Kind: model.SchemaLeaf, Config: true, Type: plainString, Mandatory: true}
+	mtuLeaf := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "mtu"}, Kind: model.SchemaLeaf, Config: true, Type: types["uint16"]}
+	idLeaf := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "id"}, Kind: model.SchemaLeaf, Config: true, Type: types["uint16"], Mandatory: true}
+	stateLeaf := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "state"}, Kind: model.SchemaLeaf, Config: false, Type: types["enum"]}
+	vlanList := &model.SchemaNode{
+		QName: model.QName{Module: "exsys", Name: "vlan"}, Kind: model.SchemaList, Config: true,
+		Keys:       []model.QName{idLeaf.QName},
+		ChildIndex: map[model.QName]*model.SchemaNode{idLeaf.QName: idLeaf, stateLeaf.QName: stateLeaf},
+	}
+	dnsLeafList := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "dns-server"}, Kind: model.SchemaLeafList, Config: true, Type: plainString}
+	hostnameLeaf := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "hostname"}, Kind: model.SchemaLeaf, Config: true, Type: plainString}
+	ifaceList := &model.SchemaNode{
+		QName: model.QName{Module: "exsys", Name: "interface"}, Kind: model.SchemaList, Config: true,
+		Keys: []model.QName{nameLeaf.QName},
+		ChildIndex: map[model.QName]*model.SchemaNode{
+			nameLeaf.QName: nameLeaf, mtuLeaf.QName: mtuLeaf, vlanList.QName: vlanList,
+		},
+	}
+	system := &model.SchemaNode{
+		QName: model.QName{Module: "exsys", Name: "system"}, Kind: model.SchemaContainer, Config: true,
+		ChildIndex: map[model.QName]*model.SchemaNode{
+			hostnameLeaf.QName: hostnameLeaf, ifaceList.QName: ifaceList, dnsLeafList.QName: dnsLeafList,
+		},
+	}
+
+	s := &model.Schema{
+		Identities: []*model.Identity{
+			{QName: base},
+			{QName: eth, Bases: []model.QName{base}},
+			{QName: fast, Bases: []model.QName{eth}},
+		},
+		IdentityIndex: map[model.QName]*model.Identity{
+			base: {QName: base},
+			eth:  {QName: eth, Bases: []model.QName{base}},
+			fast: {QName: fast, Bases: []model.QName{eth}},
+		},
+		DataIndex: map[model.QName]*model.SchemaNode{
+			system.QName:     system,
+			target.QName:     target,
+			targetEnum.QName: targetEnum,
+			targetBool.QName: targetBool,
+		},
+	}
+	// Expose the leafref types on the schema via helper fields in the test map.
+	types["leafref-uint"] = leafRefUint
+	types["leafref-enum"] = leafRefEnum
+	types["leafref-bool"] = leafRefBool
+	return s
+}
+
+func TestString(t *testing.T) {
+	types := testTypes()
+	s := testSchema(types)
+	str := types["string"]
+	if v := mustParse(t, s, str, "abc"); v != model.StringValue("abc") {
+		t.Fatalf("Parse = %+v", v)
+	}
+	for _, bad := range []string{"a", "abcdef", "AB", "ab1"} {
+		_, err := Parse(s, str, bad)
+		wantInvalid(t, err, "string "+bad)
+	}
+	inv := types["inverted"]
+	if v := mustParse(t, s, inv, "good"); v.Str != "good" {
+		t.Fatalf("inverted pattern valid = %+v", v)
+	}
+	_, err := Parse(s, inv, "bad")
+	wantInvalid(t, err, "inverted pattern bad")
+}
+
+func TestIntegers(t *testing.T) {
+	types := testTypes()
+	s := testSchema(types)
+	int8t, u16 := types["int8"], types["uint16"]
+	if v := mustParse(t, s, int8t, " 0010 "); v != model.IntValue(10) {
+		t.Fatalf("int normalization = %+v, want 10", v)
+	}
+	if v := mustParse(t, s, int8t, "-10"); v != model.IntValue(-10) {
+		t.Fatalf("int min = %+v", v)
+	}
+	for _, bad := range []string{"11", "-11", "1.5", "abc", ""} {
+		_, err := Parse(s, int8t, bad)
+		wantInvalid(t, err, "int8 "+bad)
+	}
+	if v := mustParse(t, s, u16, "1000"); v != model.UintValue(1000) {
+		t.Fatalf("uint16 = %+v", v)
+	}
+	for _, bad := range []string{"0", "1001", "-1"} {
+		_, err := Parse(s, u16, bad)
+		wantInvalid(t, err, "uint16 "+bad)
+	}
+	// JSON: uint requires number, rejects string.
+	v, err := ParseJSON(s, u16, JSONNumber, "42")
+	if err != nil || v != model.UintValue(42) {
+		t.Fatalf("ParseJSON number = %+v, %v", v, err)
+	}
+	_, err = ParseJSON(s, u16, JSONString, "42")
+	wantInvalid(t, err, "uint JSON string")
+	// Validate canonical / non-canonical.
+	if err := Validate(s, u16, model.UintValue(42)); err != nil {
+		t.Fatalf("Validate(42) = %v", err)
+	}
+	if err := Validate(s, u16, model.Value{Kind: model.KindUint, Str: "042"}); err == nil {
+		t.Fatal("Validate(non-canonical 042) succeeded")
+	}
+	if err := Validate(s, u16, model.IntValue(42)); err == nil {
+		t.Fatal("Validate(KindInt for uint16) succeeded")
+	}
+}
+
+func TestDecimal(t *testing.T) {
+	types := testTypes()
+	s := testSchema(types)
+	dt := types["decimal"]
+	cases := map[string]string{
+		"12.5":   "12.50",
+		"12":     "12.00",
+		"12.500": "12.50",
+		"0":      "0.00",
+		"-0.00":  "0.00",
+		"100":    "100.00",
+	}
+	for in, want := range cases {
+		v := mustParse(t, s, dt, in)
+		if v.Kind != model.KindDecimal || v.Str != want {
+			t.Fatalf("decimal %q = %+v, want %s", in, v, want)
+		}
+	}
+	for _, bad := range []string{"12.505", "100.01", "-0.01", "1e2", "1.", ".5", "abc"} {
+		_, err := Parse(s, dt, bad)
+		wantInvalid(t, err, "decimal "+bad)
+	}
+	v, err := ParseJSON(s, dt, JSONNumber, "-0.5")
+	wantInvalid(t, err, "decimal negative range") // -0.5 outside 0.00..100.00
+	_ = v
+	if v, err := ParseJSON(s, dt, JSONNumber, "12.5"); err != nil || v.Str != "12.50" {
+		t.Fatalf("JSON decimal = %+v, %v", v, err)
+	}
+}
+
+func TestBoolEmptyBinaryBitsEnum(t *testing.T) {
+	types := testTypes()
+	s := testSchema(types)
+	if v := mustParse(t, s, types["bool"], "true"); v != model.BoolValue(true) {
+		t.Fatalf("bool = %+v", v)
+	}
+	_, err := Parse(s, types["bool"], "TRUE")
+	wantInvalid(t, err, "bool TRUE")
+	if v := mustParse(t, s, &model.Type{Kind: model.TypeEmpty}, ""); v != model.EmptyValue() {
+		t.Fatalf("empty = %+v", v)
+	}
+	if _, err := Parse(s, &model.Type{Kind: model.TypeEmpty}, "x"); err == nil {
+		t.Fatal("empty with text accepted")
+	}
+	if v, err := ParseJSON(s, &model.Type{Kind: model.TypeEmpty}, JSONNull, ""); err != nil || v != model.EmptyValue() {
+		t.Fatalf("JSON empty = %+v, %v", v, err)
+	}
+	if _, err := ParseJSON(s, types["bool"], JSONNull, ""); err == nil {
+		t.Fatal("JSON null accepted for boolean")
+	}
+	bt := types["binary"]
+	if v := mustParse(t, s, bt, "AQID"); v.Kind != model.KindBinary || v.Str != "AQID" {
+		t.Fatalf("binary = %+v", v)
+	}
+	_, err = Parse(s, bt, "!!!!")
+	wantInvalid(t, err, "bad base64")
+	_, err = Parse(s, bt, "AQIDBAU=") // 5 bytes > max 4
+	wantInvalid(t, err, "binary length")
+	bts := types["bits"]
+	if v := mustParse(t, s, bts, "jumbo autoneg"); v != model.BitsValue("autoneg", "jumbo") {
+		t.Fatalf("bits canonical = %+v", v)
+	}
+	if v := mustParse(t, s, bts, ""); v != model.BitsValue() {
+		t.Fatalf("empty bits = %+v", v)
+	}
+	_, err = Parse(s, bts, "jumbo jumbo")
+	wantInvalid(t, err, "duplicate bits")
+	_, err = Parse(s, bts, "nope")
+	wantInvalid(t, err, "unknown bit")
+	et := types["enum"]
+	if v := mustParse(t, s, et, "up"); v != model.EnumValue("up") {
+		t.Fatalf("enum = %+v", v)
+	}
+	_, err = Parse(s, et, "broken")
+	wantInvalid(t, err, "unknown enum")
+}
+
+func TestIdentityRef(t *testing.T) {
+	types := testTypes()
+	s := testSchema(types)
+	it := types["identityref"]
+	if v := mustParse(t, s, it, "exsys:ethernet"); v != model.IdentityRefValue("exsys", "ethernet") {
+		t.Fatalf("identityref = %+v", v)
+	}
+	if v := mustParse(t, s, it, "exsys:ethernet-fast"); v.Kind != model.KindIdentityRef || v.Str != "exsys:ethernet-fast" {
+		t.Fatalf("derived identityref = %+v", v)
+	}
+	for _, bad := range []string{"exsys:interface-type", "exsys:nope", "ethernet", "other:ethernet"} {
+		_, err := Parse(s, it, bad)
+		wantInvalid(t, err, "identityref "+bad)
+	}
+	if v, err := ParseJSON(s, it, JSONString, "exsys:ethernet"); err != nil || v.Str != "exsys:ethernet" {
+		t.Fatalf("JSON identityref = %+v, %v", v, err)
+	}
+	if _, err := ParseJSON(s, it, JSONNumber, "1"); err == nil {
+		t.Fatal("JSON number accepted for identityref")
+	}
+	if err := Validate(s, it, model.IdentityRefValue("exsys", "ethernet")); err != nil {
+		t.Fatalf("Validate identityref = %v", err)
+	}
+}
+
+func TestLeafRefResolvedTargetKind(t *testing.T) {
+	types := testTypes()
+	s := testSchema(types)
+	lu, le, lb := types["leafref-uint"], types["leafref-enum"], types["leafref-bool"]
+	// Leafref to uint32: JSON number, KindUint (RFC 7951 §6.1).
+	v := mustParse(t, s, lu, "42")
+	if v.Kind != model.KindUint || v.Str != "42" {
+		t.Fatalf("leafref->uint lexical = %+v, want KindUint 42", v)
+	}
+	if v, err := ParseJSON(s, lu, JSONNumber, "42"); err != nil || v != model.UintValue(42) {
+		t.Fatalf("leafref->uint JSON = %+v, %v", v, err)
+	}
+	if _, err := ParseJSON(s, lu, JSONString, "42"); err == nil {
+		t.Fatal("leafref->uint accepted JSON string")
+	}
+	// Leafref to enumeration: JSON string, KindEnum.
+	if v, err := ParseJSON(s, le, JSONString, "up"); err != nil || v != model.EnumValue("up") {
+		t.Fatalf("leafref->enum JSON = %+v, %v", v, err)
+	}
+	if _, err := ParseJSON(s, le, JSONNumber, "1"); err == nil {
+		t.Fatal("leafref->enum accepted JSON number")
+	}
+	// Leafref to boolean: JSON bool, KindBool.
+	if v, err := ParseJSON(s, lb, JSONBool, "true"); err != nil || v != model.BoolValue(true) {
+		t.Fatalf("leafref->bool JSON = %+v, %v", v, err)
+	}
+	if _, err := ParseJSON(s, lb, JSONString, "true"); err == nil {
+		t.Fatal("leafref->bool accepted JSON string")
+	}
+	// Validate accepts target-kind values and rejects a raw KindLeafRef value.
+	if err := Validate(s, lu, model.UintValue(42)); err != nil {
+		t.Fatalf("Validate leafref->uint = %v", err)
+	}
+	if err := Validate(s, lu, model.LeafRefValue("42")); err == nil {
+		t.Fatal("Validate accepted KindLeafRef value for leafref->uint")
+	}
+	// Unresolved/cyclic leafref metadata is operation-failed.
+	if _, err := Parse(s, &model.Type{Kind: model.TypeLeafRef}, "1"); err == nil || err.Tag != model.TagOperationFailed {
+		t.Fatalf("unresolved leafref error = %v, want operation-failed", err)
+	}
+}
+
+func TestUnion(t *testing.T) {
+	types := testTypes()
+	s := testSchema(types)
+	// Declaration order: uint16 first, string second.
+	u := &model.Type{Kind: model.TypeUnion, Union: []*model.Type{types["uint16"], types["string"]}}
+	if v := mustParse(t, s, u, "42"); v != model.UintValue(42) {
+		t.Fatalf("union lexical 42 = %+v", v)
+	}
+	if v := mustParse(t, s, u, "abc"); v != model.StringValue("abc") {
+		t.Fatalf("union lexical abc = %+v", v)
+	}
+	if _, err := Parse(s, u, "zz1"); err == nil {
+		t.Fatal("union accepted string violating length/pattern in all members")
+	}
+	// JSON category selects the member regardless of declaration order.
+	uStrFirst := &model.Type{Kind: model.TypeUnion, Union: []*model.Type{types["string"], types["uint16"]}}
+	if v, err := ParseJSON(s, uStrFirst, JSONNumber, "42"); err != nil || v != model.UintValue(42) {
+		t.Fatalf("union JSON number = %+v, %v (want uint16 member)", v, err)
+	}
+	if v, err := ParseJSON(s, uStrFirst, JSONString, "ab"); err != nil || v != model.StringValue("ab") {
+		t.Fatalf("union JSON string = %+v, %v (want string member)", v, err)
+	}
+	if err := Validate(s, uStrFirst, model.UintValue(42)); err != nil {
+		t.Fatalf("Validate union uint = %v", err)
+	}
+	if err := Validate(s, uStrFirst, model.StringValue("ab")); err != nil {
+		t.Fatalf("Validate union string = %v", err)
+	}
+}
+
+func TestInstanceIdentifier(t *testing.T) {
+	types := testTypes()
+	s := testSchema(types)
+	valid := map[string]string{
+		"/exsys:system/exsys:hostname":                                                           "/exsys:system/exsys:hostname",
+		"/exsys:system/exsys:interface[exsys:name='eth0']/exsys:mtu":                             "/exsys:system/exsys:interface[exsys:name='eth0']/exsys:mtu",
+		"/exsys:system/exsys:interface[exsys:name='eth0']/exsys:vlan[exsys:id='01']/exsys:state": "/exsys:system/exsys:interface[exsys:name='eth0']/exsys:vlan[exsys:id='1']/exsys:state",
+		"/exsys:system/exsys:dns-server[.='1.1.1.1']":                                            "/exsys:system/exsys:dns-server[.='1.1.1.1']",
+	}
+	for in, want := range valid {
+		p, err := ParseInstanceID(s, in)
+		if err != nil {
+			t.Fatalf("ParseInstanceID(%q) failed: %v", in, err)
+		}
+		if got := p.String(); got != want {
+			t.Fatalf("ParseInstanceID(%q) = %q, want %q", in, got, want)
+		}
+	}
+	invalidIDs := []string{
+		"", "system", "/exsys:system/exsys:nope", "/exsys:system/exsys:interface/exsys:mtu",
+		"/exsys:system/exsys:interface[exsys:name='eth0'/exsys:mtu",
+		"/exsys:system/exsys:hostname[exsys:name='x']",
+		"/exsys:system/exsys:interface[exsys:name='eth0']/exsys:vlan/exsys:state",
+		"/exsys:system/exsys:dns-server[.='x']/",
+	}
+	for _, bad := range invalidIDs {
+		if _, err := ParseInstanceID(s, bad); err == nil || err.Tag != model.TagInvalidValue {
+			t.Fatalf("ParseInstanceID(%q) error = %v, want invalid-value", bad, err)
+		}
+	}
+	// Type-level parse/validate round-trips the canonical form.
+	it := &model.Type{Kind: model.TypeInstanceIdentifier}
+	lex := "/exsys:system/exsys:interface[exsys:name='eth0']/exsys:mtu"
+	v, err := Parse(s, it, lex)
+	if err != nil || v.Kind != model.KindInstanceID || v.Str != lex {
+		t.Fatalf("Parse instance-id = %+v, %v", v, err)
+	}
+	if err := Validate(s, it, v); err != nil {
+		t.Fatalf("Validate instance-id = %v", err)
+	}
+}

@@ -23,10 +23,11 @@ type PathStep struct {
 // Path is an absolute data-tree path from the datastore root.
 type Path []PathStep
 
-// String renders p in the debug/error-path form
-// "/module:node[k='v']/module:leaf". Error paths visible on the wire may be
-// rendered by protocol layers with prefixes according to the protocol rules;
-// this form is canonical and schema-independent.
+// String renders p in the canonical error-path / instance-id form
+// "/module:node[module:key='v']/module:leaf". Every step and key is module-name
+// qualified; key values are single-quoted with '\' and '\” escaped as "\\" and
+// "\'". Both NETCONF error-path and RESTCONF error-path use this exact rendered
+// form (docs/ARCH.md §8.1); instance-identifier values use it too.
 func (p Path) String() string {
 	if len(p) == 0 {
 		return "/"
@@ -39,13 +40,33 @@ func (p Path) String() string {
 			b.WriteByte('[')
 			b.WriteString(kv.QName.String())
 			b.WriteString("='")
-			b.WriteString(kv.Value.Str)
+			b.WriteString(escapePathValue(kv.Value.Str))
 			b.WriteString("']")
 		}
 		if st.Value != nil {
 			b.WriteString("[.='")
-			b.WriteString(st.Value.Str)
+			b.WriteString(escapePathValue(st.Value.Str))
 			b.WriteString("']")
+		}
+	}
+	return b.String()
+}
+
+// escapePathValue escapes a key/leaf-list value for Path.String: backslash ->
+// "\\", single quote -> "\'".
+func escapePathValue(s string) string {
+	if !strings.ContainsAny(s, `\'`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\\', '\'':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		default:
+			b.WriteByte(c)
 		}
 	}
 	return b.String()

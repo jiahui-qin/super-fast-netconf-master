@@ -91,6 +91,17 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "lighty serve: unexpected arguments: %v\n", fs.Args())
 		return 2
 	}
+	if username == "" || password == "" {
+		fmt.Fprintln(stderr, "lighty serve: --username and --password must be non-empty")
+		return 2
+	}
+	if models != "" {
+		fi, statErr := os.Stat(models)
+		if statErr != nil || !fi.IsDir() {
+			fmt.Fprintf(stderr, "lighty serve: --models %q must be an existing directory\n", models)
+			return 1
+		}
+	}
 
 	cfg := lighty.Config{
 		NetconfAddr:  netconfAddr,
@@ -148,6 +159,10 @@ func runYang(args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() != 0 || models == "" {
 		fmt.Fprintln(stderr, "lighty yang validate: --models <dir> is required")
 		return 2
+	}
+	if fi, statErr := os.Stat(models); statErr != nil || !fi.IsDir() {
+		fmt.Fprintf(stderr, "lighty yang validate: --models %q must be an existing directory\n", models)
+		return 1
 	}
 
 	reg := yang.NewRegistry()

@@ -1,6 +1,10 @@
 package api
 
-import "lighty-go/internal/model"
+import (
+	"io"
+
+	"lighty-go/internal/model"
+)
 
 // DecodeOptions adjusts Codec decoding.
 type DecodeOptions struct {
@@ -9,6 +13,18 @@ type DecodeOptions struct {
 	// decoded as the top-level children of the result. Wrapper is false for
 	// single-resource documents (RESTCONF bodies).
 	Wrapper bool
+
+	// EditAttrs enables parsing of NETCONF edit operation attributes
+	// (nc:operation in urn:ietf:params:xml:ns:netconf:base:1.0 / :1.1 with
+	// values merge, replace, create, delete, remove) into Node.Op. It is set
+	// only by internal/netconf when decoding an edit-config <config>/<edit-data>
+	// payload; RESTCONF never sets it and any operation attribute is rejected
+	// as unknown-attribute. When EditAttrs is false, nc:operation is just an
+	// unknown attribute (unknown-attribute/bad-element), matching previous
+	// behaviour. Nodes without an operation attribute get OpNone ("no explicit
+	// operation"); internal/netconf.EditsFromTree resolves inheritance and
+	// default-operation (including none) into []model.Edit.
+	EditAttrs bool
 }
 
 // EncodeOptions adjusts Codec encoding.
@@ -35,7 +51,14 @@ type EncodeOptions struct {
 // Naming rules: a Node's Def identifies its schema node. XML uses the module
 // namespace; JSON uses RFC 7951 module-name qualification at document top level
 // and when the module differs from the parent. Choice/case names never appear
-// on the wire.
+// on the wire. Scalar parsing/normalization/validation is never reimplemented
+// here: the codec MUST call internal/value.Parse / ParseJSON / Validate.
+//
+// Encoding APIs: EncodeTree/EncodeNode return a fresh []byte for convenience;
+// AppendTree/AppendNode append to a caller-supplied buffer (used by protocol
+// layers with pooled buffers and envelopes); EncodeTreeTo/EncodeNodeTo write
+// to an io.Writer for streaming/large bodies. The buffer is owned by the caller
+// after Append returns (it may be returned to a pool once written to the wire).
 type Codec interface {
 	// DecodeTree decodes a complete data document into a tree.
 	// XML: with Wrapper=true the root element is an envelope and its children
@@ -45,7 +68,8 @@ type Codec interface {
 
 	// EncodeTree encodes tree as a data document. JSON is one object; XML is
 	// a sequence of top-level elements (a fragment; the caller adds protocol
-	// envelopes such as <data> or <config>).
+	// envelopes such as <data>, <config> or RESTCONF's <data
+	// xmlns="urn:ietf:params:xml:ns:yang:ietf-restconf">).
 	EncodeTree(tree *model.Tree, enc model.Encoding, opts EncodeOptions) ([]byte, error)
 
 	// DecodeNode decodes one document whose root node is described by def.
@@ -64,4 +88,19 @@ type Codec interface {
 	// EncodeErrors encodes errs as an RFC 8040 error document
 	// (ietf-restconf:errors). NETCONF builds its own <rpc-error> elements.
 	EncodeErrors(errs []*model.Error, enc model.Encoding) ([]byte, error)
+
+	// AppendTree appends the EncodeTree encoding to dst and returns the
+	// extended slice. It must produce identical bytes to EncodeTree(nil, ...).
+	AppendTree(dst []byte, tree *model.Tree, enc model.Encoding, opts EncodeOptions) ([]byte, error)
+
+	// AppendNode appends the EncodeNode encoding to dst.
+	AppendNode(dst []byte, node *model.Node, enc model.Encoding, opts EncodeOptions) ([]byte, error)
+
+	// EncodeTreeTo writes the EncodeTree encoding to w. Partial output may be
+	// written before an error is returned; callers that must not emit partial
+	// messages (NETCONF) should use AppendTree with a size cap instead.
+	EncodeTreeTo(w io.Writer, tree *model.Tree, enc model.Encoding, opts EncodeOptions) error
+
+	// EncodeNodeTo writes the EncodeNode encoding to w.
+	EncodeNodeTo(w io.Writer, node *model.Node, enc model.Encoding, opts EncodeOptions) error
 }

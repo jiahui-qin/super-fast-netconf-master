@@ -1,5 +1,7 @@
 package model
 
+import "regexp"
+
 // SchemaKind classifies a compiled YANG schema node.
 type SchemaKind uint8
 
@@ -76,10 +78,16 @@ type Range struct {
 	Max string
 }
 
-// Pattern is a YANG pattern restriction. Expr is the regular expression
-// translated to Go RE2 syntax by the schema compiler (anchored as YANG requires).
+// Pattern is a YANG pattern restriction.
+//
+// Expr is the original pattern text translated to Go RE2 syntax (anchored as
+// YANG requires). Re is Expr precompiled by the schema compiler and MUST be
+// non-nil on every compiled schema so validation never compiles regexps on the
+// hot path. internal/value falls back to compiling Expr only for hand-built
+// test schemas where Re is nil.
 type Pattern struct {
 	Expr     string
+	Re       *regexp.Regexp
 	Inverted bool
 }
 
@@ -208,6 +216,13 @@ type Type struct {
 	// already resolved every prefix to a module name, e.g.
 	// "/exsys:system/exsys:interface/exsys:name" (keys may use current()).
 	LeafRefPath string
+	// LeafRefTarget is the schema node resolved at compile time from
+	// LeafRefPath (a leaf or leaf-list, possibly in another module). The
+	// compiler MUST set it on every TypeLeafRef. The target's Type is the
+	// referenced leaf's type; internal/value follows LeafRefTarget chains to
+	// determine the value's canonical form and JSON representation category
+	// (RFC 7951 §6.1: a leafref value is encoded as the target leaf's type).
+	LeafRefTarget *SchemaNode
 	// RequireInstance is true by default for leafref; HasRequireInstance records
 	// whether YANG 1.1 require-instance was explicitly present.
 	RequireInstance    bool
@@ -221,6 +236,10 @@ type Type struct {
 // SchemaRPC and SchemaAction, ChildIndex indexes the effective input
 // parameters; for SchemaInput and SchemaOutput it indexes their parameters.
 // Data children always have their own QName.Module (augmenting module wins).
+//
+// Synthetic SchemaInput/SchemaOutput nodes carry QName
+// {Module: <rpc/action module>, Name: "input"/"output"} and Parent = the
+// RPC/Action node; their Children are the parameters.
 type SchemaNode struct {
 	QName QName
 	Kind  SchemaKind
@@ -332,8 +351,10 @@ type Module struct {
 	YangVersion string // "1.0" or "1.1"
 	Imports     []Import
 	Includes    []string
-	// Features lists enabled feature names for this module (P1; empty until
-	// feature selection is implemented).
+	// Features lists the enabled feature names for this module, sorted
+	// ascending. MVP compiler: every declared feature is enabled and listed
+	// here; the schema is not pruned by if-feature. P1 feature selection may
+	// disable features (then only enabled names are listed and schema pruned).
 	Features []string
 	// Deviations lists names of deviation modules applied to this module (P1).
 	Deviations []string
@@ -409,9 +430,13 @@ func (s *Schema) Notification(q QName) *SchemaNode {
 }
 
 // DerivesFrom reports whether identity q is base or is transitively derived
-// from base via identity base statements. Unknown identities return false.
+// from base via identity base statements. Unknown identities (q or base not in
+// IdentityIndex) return false, including the q == base case.
 func (s *Schema) DerivesFrom(q, base QName) bool {
 	if s == nil || q.IsZero() || base.IsZero() {
+		return false
+	}
+	if s.IdentityIndex[q] == nil || s.IdentityIndex[base] == nil {
 		return false
 	}
 	if q == base {

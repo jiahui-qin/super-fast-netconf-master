@@ -9,6 +9,8 @@ coverage.*
 
 # Tooling state
 .zcode/
+__pycache__/
+*.pyc
 
 # OS noise
 .DS_Store

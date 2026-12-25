@@ -1,0 +1,248 @@
+module example-system {
+  yang-version 1.1;
+  namespace "urn:example:yang:example-system";
+  prefix exsys;
+
+  organization "lighty-go";
+  description
+    "Minimal P0 example model for lighty-go (G1 loadable fixture).
+     Exercises typedef, grouping/uses/refine, container/presence, list/key,
+     leaf/leaf-list, choice/case, identity/identityref, enumeration, bits,
+     boolean, empty, decimal64, binary, union, leafref, instance-identifier,
+     augment, rpc, notification and anydata.
+
+     It intentionally avoids imports so it can be loaded standalone before the
+     standard model set is packaged (M4 replaces address-union with inet types
+     and adds P1 companions: action, feature/if-feature, must/when, deviation,
+     extension).";
+
+  revision 2026-12-25 {
+    description "Initial minimal P0 example model.";
+  }
+
+  typedef hostname {
+    type string {
+      length "1..63";
+      pattern "[a-zA-Z0-9][a-zA-Z0-9.-]*";
+    }
+    description "A host name (1..63 characters).";
+  }
+
+  typedef port-number {
+    type uint16 {
+      range "1..65535";
+    }
+    description "A TCP/UDP port number.";
+  }
+
+  typedef address-union {
+    type union {
+      type uint16;
+      type string {
+        length "1..64";
+      }
+    }
+    description "Placeholder union for an address; M4 replaces this with
+                 inet:ipv4-address / inet:ipv6-address members.";
+  }
+
+  identity interface-type;
+  identity ethernet {
+    base interface-type;
+  }
+  identity loopback {
+    base interface-type;
+  }
+
+  grouping interface-common {
+    description "Common interface attributes reused by list and rpc input.";
+    leaf mtu {
+      type uint16 {
+        range "68..9216";
+      }
+      default 1500;
+      description "Maximum transmission unit.";
+    }
+    leaf enabled {
+      type boolean;
+      default true;
+      description "Administrative enable flag.";
+    }
+  }
+
+  container system {
+    presence "enable system";
+    description "Example system configuration.";
+
+    leaf hostname {
+      type hostname;
+      mandatory true;
+      description "System host name.";
+    }
+
+    leaf degraded {
+      type empty;
+      description "Present when the system is degraded.";
+    }
+
+    leaf ratio {
+      type decimal64 {
+        fraction-digits 2;
+        range "0.00..100.00";
+      }
+      description "Example decimal64 value.";
+    }
+
+    leaf endpoint {
+      type instance-identifier;
+      description "An arbitrary data-tree path.";
+    }
+
+    leaf-list dns-server {
+      type string;
+      ordered-by user;
+      description "DNS server addresses (ordered).";
+    }
+
+    list interface {
+      key "name";
+      max-elements 16;
+      ordered-by user;
+      description "Network interfaces.";
+
+      leaf name {
+        type string {
+          length "1..64";
+        }
+        description "Interface name (list key).";
+      }
+
+      uses interface-common {
+        refine mtu {
+          default 1500;
+        }
+      }
+
+      leaf type {
+        type identityref {
+          base interface-type;
+        }
+        default ethernet;
+        description "Interface type.";
+      }
+
+      leaf admin-state {
+        type enumeration {
+          enum up;
+          enum down;
+          enum testing;
+        }
+        default up;
+        description "Administrative state.";
+      }
+
+      leaf capabilities {
+        type bits {
+          bit autoneg {
+            position 0;
+          }
+          bit flow-control {
+            position 1;
+          }
+          bit jumbo {
+            position 2;
+          }
+        }
+        description "Negotiated capabilities.";
+      }
+
+      leaf address {
+        type address-union;
+        description "Interface address (union test leaf).";
+      }
+
+      leaf parent {
+        type leafref {
+          path "/exsys:system/exsys:interface/exsys:name";
+        }
+        description "Parent interface name.";
+      }
+
+      leaf payload {
+        type binary {
+          length "0..1024";
+        }
+        description "Opaque binary payload.";
+      }
+
+      choice address-family {
+        description "Exactly one address family may be configured.";
+        case ipv4 {
+          leaf ipv4-address {
+            type string;
+          }
+        }
+        case ipv6 {
+          leaf ipv6-address {
+            type string;
+          }
+        }
+      }
+
+      container qos {
+        presence "enable qos";
+        leaf priority {
+          type uint8 {
+            range "0..7";
+          }
+          description "QoS priority.";
+        }
+      }
+
+      anydata opaque {
+        description "Opaque application data (anydata test leaf).";
+      }
+    }
+  }
+
+  augment "/exsys:system/exsys:interface" {
+    leaf description {
+      type string;
+      description "Free-form interface description (augment test leaf).";
+    }
+  }
+
+  rpc reset-interface {
+    description "Reset an interface. The built-in handler returns result=ok.";
+    input {
+      leaf name {
+        type leafref {
+          path "/exsys:system/exsys:interface/exsys:name";
+        }
+        mandatory true;
+      }
+    }
+    output {
+      leaf result {
+        type string;
+      }
+    }
+  }
+
+  notification interface-state-change {
+    description "Emitted when an interface state changes (notification test).";
+    leaf name {
+      type string;
+    }
+    leaf admin-state {
+      type enumeration {
+        enum up;
+        enum down;
+        enum testing;
+      }
+    }
+    leaf event-time {
+      type string;
+    }
+  }
+}

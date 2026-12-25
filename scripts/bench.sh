@@ -12,10 +12,13 @@
 #       METRIC restconf_rps=<float>
 #       METRIC yang_parse_ms=<float>
 #   - Every metric is the median of multiple runs (BENCH_REPEAT=5 for
-#     startup/rss/yang, BENCH_LOAD_REPEAT=3 for throughput); measurement
-#     definitions live in bench/harness.py and docs/ARCH.md.
+#     startup/rss/yang, BENCH_LOAD_REPEAT=3 for throughput; binary_mb is a
+#     deterministic single stat); measurement definitions live in
+#     bench/harness.py and docs/ARCH.md. Readiness is the exact line
+#     "LIGHTY READY" (no surrounding whitespace).
 #   - Diagnostics go to stderr. On failure no METRIC lines are printed and the
 #     script exits non-zero.
+#   - Harness self-test (dummy binaries, reproducible): python3 bench/test_harness.py
 #
 # Tunables are documented in bench/README.md. Set BENCH_SKIP_BUILD=1 to reuse
 # existing binaries.

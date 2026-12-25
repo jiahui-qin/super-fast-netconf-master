@@ -4,11 +4,16 @@
 // handling, union selection, default handling and the RFC 8040 error document.
 // It implements api.Codec.
 //
+// Scalar handling MUST delegate to internal/value (Parse/ParseJSON/Validate);
+// this package never reimplements type rules. NETCONF edit operation
+// attributes are decoded only when api.DecodeOptions.EditAttrs is set.
+//
 // Status: foundation stub.
 package codec
 
 import (
 	"errors"
+	"io"
 
 	"lighty-go/internal/api"
 	"lighty-go/internal/model"
@@ -51,4 +56,24 @@ func (c *Codec) EncodeNode(node *model.Node, enc model.Encoding, opts api.Encode
 // EncodeErrors encodes errs as an RFC 8040 error document.
 func (c *Codec) EncodeErrors(errs []*model.Error, enc model.Encoding) ([]byte, error) {
 	return nil, ErrNotImplemented
+}
+
+// AppendTree appends the encoded tree document to dst.
+func (c *Codec) AppendTree(dst []byte, tree *model.Tree, enc model.Encoding, opts api.EncodeOptions) ([]byte, error) {
+	return nil, ErrNotImplemented
+}
+
+// AppendNode appends the encoded node document to dst.
+func (c *Codec) AppendNode(dst []byte, node *model.Node, enc model.Encoding, opts api.EncodeOptions) ([]byte, error) {
+	return nil, ErrNotImplemented
+}
+
+// EncodeTreeTo writes the encoded tree document to w.
+func (c *Codec) EncodeTreeTo(w io.Writer, tree *model.Tree, enc model.Encoding, opts api.EncodeOptions) error {
+	return ErrNotImplemented
+}
+
+// EncodeNodeTo writes the encoded node document to w.
+func (c *Codec) EncodeNodeTo(w io.Writer, node *model.Node, enc model.Encoding, opts api.EncodeOptions) error {
+	return ErrNotImplemented
 }

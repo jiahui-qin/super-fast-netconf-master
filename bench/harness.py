@@ -199,7 +199,9 @@ def start_server():
                 continue
             if line is None:
                 break
-            if line.strip() == "LIGHTY READY":
+            # Contract: readiness is exactly the line "LIGHTY READY" (no
+            # surrounding whitespace, no other stdout content).
+            if line == "LIGHTY READY":
                 startup_ms = (time.monotonic() - t0) * 1000.0
                 break
         if startup_ms is None:
@@ -349,12 +351,16 @@ def run_loadgen(protocol):
             f"stdout: {r.stdout.strip()}\nstderr: {r.stderr.strip()}"
         )
     m = None
+    result_line = ""
     for line in reversed(r.stdout.strip().splitlines()):
         m = RPS_RE.search(line)
         if m:
+            result_line = line.strip()
             break
     if not m:
         raise RuntimeError(f"loadgen {protocol} produced no rps= line: {r.stdout.strip()!r}")
+    # Keep ok/errors/seconds visible in diagnostics for per-run auditability.
+    log(f"loadgen {protocol}: {result_line}")
     return float(m.group(1))
 
 

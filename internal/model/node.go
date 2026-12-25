@@ -85,9 +85,16 @@ func (o EditOp) String() string {
 // anydata/anyxml store Raw bytes with the encoding they were received in.
 //
 // Def points to the compiled schema node. Nodes produced by codecs and the
-// datastore always have Def set; it may be nil only for synthetic trees built
-// directly in tests. Op is an edit hint used only on payload nodes passed to
-// DataStore.Edit; stored nodes always have Op == OpNone.
+// datastore always have Def set to the schema node resolved at the node's
+// path (pointer-identical to the compiled schema); it may be nil only for
+// synthetic trees built directly in tests. DataStore.Edit/Replace reject nil
+// or mismatched Def with bad-element and never rebind it; published nodes
+// always have Op == OpNone (datastore treats edit input trees as read-only and
+// clears Op on its own copies).
+//
+// Read-only views: protocol layers may build filtered/projected view trees
+// whose container/list-entry nodes are new but whose included subtrees point
+// to immutable snapshot nodes. They must never mutate shared nodes.
 type Node struct {
 	Kind      NodeKind
 	QName     QName
@@ -232,10 +239,14 @@ func (t *Tree) Clone() *Tree {
 // the payload subtree; its QName must equal the last Path step's QName (or
 // Node may be nil for delete/remove). Op is the operation inherited by payload
 // nodes that do not carry their own explicit Node.Op; OpNone means OpMerge.
+// Callers must not use OpNone to mean "do nothing": default-operation=none is
+// resolved by internal/netconf.EditsFromTree, which emits only path-addressed
+// edits for nodes with an explicit operation.
 //
 // When Path addresses a specific list entry, missing key leaves in the
 // payload are filled from Path.Keys; key leaves present in the payload must
-// match Path.Keys.
+// match Path.Keys. All key/value comparisons use canonical model.Value values
+// produced by internal/value.Parse (never hand-built mismatched Kinds).
 //
 // Semantics of merge/replace/create/delete/remove and per-node Node.Op are
 // specified in docs/ARCH.md §"Edit semantics".

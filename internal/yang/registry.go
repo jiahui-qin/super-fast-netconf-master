@@ -42,10 +42,25 @@ var _ api.SchemaProvider = (*Registry)(nil)
 // Load succeeds.
 func (r *Registry) Schema() *model.Schema { return r.schema }
 
-// Load loads the embedded standard model set plus every *.yang file found
-// (recursively) in dirs, resolves imports/revisions, applies groupings,
-// augments and deviations, and compiles the schema. A module in dirs replaces
-// an embedded module with the same name and revision.
+// Load loads the embedded model set (models/std + models/examples) plus every
+// *.yang file found (recursively) in dirs, resolves imports and revisions,
+// applies groupings/uses/refine and augments, and compiles the schema.
+//
+// Revision algorithm (docs/ARCH.md §7.2; models/README.md):
+//   - candidates are keyed by (name, revision): a dir file overrides the
+//     embedded file with the same key; two dir files with the same key fail
+//     listing both paths;
+//   - exactly one active revision per module name is compiled; selection is a
+//     fixed point: explicit import revision-date pins the revision, otherwise
+//     the latest candidate revision; conflicting pins or missing pinned
+//     revisions fail naming the importers; unselected revisions are ignored.
+//
+// Compiler obligations (contract): set Type.LeafRefTarget for every leafref,
+// precompile Pattern.Re (RE2, anchored), populate Module.Features with every
+// declared feature name sorted (MVP does not prune by if-feature), accept and
+// structurally retain P1 statements used by embedded models (action, feature,
+// must, when, anydata, leaf-list/choice default, require-instance false,
+// unique), and tolerate unknown extensions.
 //
 // TODO(YANG milestone): implement. The stub keeps the signature stable.
 func (r *Registry) Load(dirs ...string) error { return ErrNotImplemented }
