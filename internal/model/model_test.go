@@ -32,8 +32,21 @@ func TestValue(t *testing.T) {
 	if n, err := IntValue(-42).Int64(); err != nil || n != -42 {
 		t.Fatalf("Int64 = %d, %v", n, err)
 	}
-	if n, err := UintValue(18446744073709551615).Uint64(); err != nil || n != 18446744073709551615 {
+	if n, err := Uint64Value(18446744073709551615).Uint64(); err != nil || n != 18446744073709551615 {
 		t.Fatalf("Uint64 = %d, %v", n, err)
+	}
+	// RFC 7951 §6.1 JSON categories: only int8..32/uint8..32 are JSON numbers;
+	// int64/uint64/decimal64 are JSON strings.
+	if !IntValue(1).Kind.IsNumber() || !UintValue(1).Kind.IsNumber() {
+		t.Fatal("KindInt/KindUint must be JSON numbers")
+	}
+	for _, v := range []Value{Int64Value(1), Uint64Value(1), DecimalValue("1.00"), StringValue("x")} {
+		if v.Kind.IsNumber() {
+			t.Fatalf("kind %s must not be a JSON number (RFC 7951 §6.1)", v.Kind)
+		}
+	}
+	if n, err := Int64Value(-9223372036854775808).Int64(); err != nil || n != -9223372036854775808 {
+		t.Fatalf("Int64Value min = %d, %v", n, err)
 	}
 	if b, err := BoolValue(true).Bool(); err != nil || !b {
 		t.Fatalf("Bool = %v, %v", b, err)
@@ -220,5 +233,64 @@ func TestMemoryFootprint(t *testing.T) {
 	}
 	if strings.TrimSpace(NewTree().Root.QName.String()) != "" {
 		t.Fatal("virtual root QName should be empty")
+	}
+}
+
+func TestSubtreeFilterClassification(t *testing.T) {
+	root := &SubtreeFilter{Children: []*SubtreeFilter{
+		{QName: QName{Module: "exsys", Name: "system"}, Children: []*SubtreeFilter{
+			{QName: QName{Module: "exsys", Name: "hostname"}}, // empty leaf -> presence/selection match
+			{QName: QName{Module: "exsys", Name: "interface"}, Children: []*SubtreeFilter{
+				{QName: QName{Module: "exsys", Name: "name"}, HasContent: true, Content: "eth0"},
+			}},
+		}},
+	}}
+	// The virtual root holds top-level filter nodes; callers treat the zero-QName
+	// root separately (empty Children = select all).
+	if len(root.Children) != 1 || root.Children[0].QName.Name != "system" {
+		t.Fatalf("virtual root children wrong: %+v", root)
+	}
+	hostname := root.Children[0].Children[0]
+	if !hostname.IsSelection() || hostname.IsContentMatch() || hostname.IsContainment() {
+		t.Fatalf("empty leaf classification wrong: %+v", hostname)
+	}
+	name := root.Children[0].Children[1].Children[0]
+	if name.IsSelection() || !name.IsContentMatch() || name.IsContainment() || name.Content != "eth0" {
+		t.Fatalf("content match classification wrong: %+v", name)
+	}
+	if !root.Children[0].IsContainment() || root.Children[0].IsSelection() || root.Children[0].IsContentMatch() {
+		t.Fatalf("containment classification wrong: %+v", root.Children[0])
+	}
+	if !(&SubtreeFilter{}).IsSelection() {
+		t.Fatal("zero SubtreeFilter should be a selection node")
+	}
+}
+
+func TestNodeValueOpsCloneAndEffective(t *testing.T) {
+	n := NewLeafList(QName{Module: "exsys", Name: "dns-server"}, StringValue("a"), StringValue("b"), StringValue("c"))
+	n.Op = OpMerge
+	n.ValueOps = []EditOp{OpDelete, OpNone, OpRemove}
+	if got := n.ValueOp(0, OpMerge); got != OpDelete {
+		t.Fatalf("ValueOp(0) = %s, want delete", got)
+	}
+	if got := n.ValueOp(1, OpMerge); got != OpMerge {
+		t.Fatalf("ValueOp(1) = %s, want inherited merge", got)
+	}
+	if got := n.ValueOp(2, OpCreate); got != OpRemove {
+		t.Fatalf("ValueOp(2) = %s, want remove", got)
+	}
+	if got := n.ValueOp(9, OpReplace); got != OpReplace {
+		t.Fatalf("ValueOp(out of range) = %s, want inherited", got)
+	}
+	cp := n.Clone()
+	if len(cp.ValueOps) != 3 || cp.ValueOp(0, OpNone) != OpDelete {
+		t.Fatalf("Clone ValueOps = %v", cp.ValueOps)
+	}
+	cp.ValueOps[0] = OpCreate
+	if n.ValueOps[0] != OpDelete {
+		t.Fatal("Clone shares ValueOps backing array")
+	}
+	if OrderedByUser.String() != "user" || OrderedBySystem.String() != "system" {
+		t.Fatalf("OrderedBy strings = %q/%q", OrderedByUser, OrderedBySystem)
 	}
 }

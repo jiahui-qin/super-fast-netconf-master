@@ -78,7 +78,7 @@ func testSchema(types map[string]*model.Type) *model.Schema {
 		Keys:       []model.QName{idLeaf.QName},
 		ChildIndex: map[model.QName]*model.SchemaNode{idLeaf.QName: idLeaf, stateLeaf.QName: stateLeaf},
 	}
-	dnsLeafList := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "dns-server"}, Kind: model.SchemaLeafList, Config: true, Type: plainString}
+	dnsLeafList := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "dns-server"}, Kind: model.SchemaLeafList, Config: true, Type: plainString, OrderedBy: model.OrderedByUser}
 	hostnameLeaf := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "hostname"}, Kind: model.SchemaLeaf, Config: true, Type: plainString}
 	ifaceList := &model.SchemaNode{
 		QName: model.QName{Module: "exsys", Name: "interface"}, Kind: model.SchemaList, Config: true,
@@ -202,11 +202,18 @@ func TestDecimal(t *testing.T) {
 		_, err := Parse(s, dt, bad)
 		wantInvalid(t, err, "decimal "+bad)
 	}
-	v, err := ParseJSON(s, dt, JSONNumber, "-0.5")
-	wantInvalid(t, err, "decimal negative range") // -0.5 outside 0.00..100.00
-	_ = v
-	if v, err := ParseJSON(s, dt, JSONNumber, "12.5"); err != nil || v.Str != "12.50" {
-		t.Fatalf("JSON decimal = %+v, %v", v, err)
+	// RFC 7951 §6.1: decimal64 is a JSON string, never a JSON number.
+	if _, err := ParseJSON(s, dt, JSONNumber, "12.5"); err == nil {
+		t.Fatal("decimal64 accepted JSON number (RFC 7951 requires JSON string)")
+	}
+	if _, err := ParseJSON(s, dt, JSONString, "-0.5"); err == nil || err.Tag != model.TagInvalidValue {
+		t.Fatalf("decimal JSON string negative range error = %v, want invalid-value", err)
+	}
+	if v, err := ParseJSON(s, dt, JSONString, "12.5"); err != nil || v.Kind != model.KindDecimal || v.Str != "12.50" {
+		t.Fatalf("JSON decimal string = %+v, %v", v, err)
+	}
+	if err := Validate(s, dt, model.DecimalValue("12.50")); err != nil {
+		t.Fatalf("Validate decimal = %v", err)
 	}
 }
 
@@ -236,7 +243,7 @@ func TestBoolEmptyBinaryBitsEnum(t *testing.T) {
 	if v := mustParse(t, s, bt, "AQID"); v.Kind != model.KindBinary || v.Str != "AQID" {
 		t.Fatalf("binary = %+v", v)
 	}
-	for _, bad := range []string{"!!!!", " AQID", "AQID "} {
+	for _, bad := range []string{"!!!!", " AQID", "AQID ", "AQID\n", "AQ\r\nID", "AQID\r", "AQI", "AQID===="} {
 		_, err := Parse(s, bt, bad)
 		wantInvalid(t, err, "bad base64 "+bad)
 	}
@@ -364,10 +371,16 @@ func TestInstanceIdentifier(t *testing.T) {
 	types := testTypes()
 	s := testSchema(types)
 	valid := map[string]string{
-		"/exsys:system/exsys:hostname":                                                           "/exsys:system/exsys:hostname",
-		"/exsys:system/exsys:interface[exsys:name='eth0']/exsys:mtu":                             "/exsys:system/exsys:interface[exsys:name='eth0']/exsys:mtu",
+		"/exsys:system/exsys:hostname":                               "/exsys:system/exsys:hostname",
+		"/exsys:system/exsys:interface[exsys:name='eth0']/exsys:mtu": "/exsys:system/exsys:interface[exsys:name='eth0']/exsys:mtu",
+		// RFC 7950 quoted-string allows double quotes; canonical form uses single quotes.
+		`/exsys:system/exsys:interface[exsys:name="eth0"]/exsys:mtu`:                             "/exsys:system/exsys:interface[exsys:name='eth0']/exsys:mtu",
+		`/exsys:system/exsys:interface[exsys:name="a'b"]/exsys:mtu`:                              `/exsys:system/exsys:interface[exsys:name='a\'b']/exsys:mtu`,
 		"/exsys:system/exsys:interface[exsys:name='eth0']/exsys:vlan[exsys:id='01']/exsys:state": "/exsys:system/exsys:interface[exsys:name='eth0']/exsys:vlan[exsys:id='1']/exsys:state",
 		"/exsys:system/exsys:dns-server[.='1.1.1.1']":                                            "/exsys:system/exsys:dns-server[.='1.1.1.1']",
+		`/exsys:system/exsys:dns-server[.="1.1.1.1"]`:                                            "/exsys:system/exsys:dns-server[.='1.1.1.1']",
+		// RFC 7950 positional predicate for ordered-by user leaf-list.
+		"/exsys:system/exsys:dns-server[2]": "/exsys:system/exsys:dns-server[2]",
 	}
 	for in, want := range valid {
 		p, err := ParseInstanceID(s, in)
@@ -384,6 +397,13 @@ func TestInstanceIdentifier(t *testing.T) {
 		"/exsys:system/exsys:hostname[exsys:name='x']",
 		"/exsys:system/exsys:interface[exsys:name='eth0']/exsys:vlan/exsys:state",
 		"/exsys:system/exsys:dns-server[.='x']/",
+		`/exsys:system/exsys:interface[exsys:name="eth0] /exsys:mtu`,
+		"/exsys:system/exsys:dns-server[0]",    // position must be positive
+		"/exsys:system/exsys:dns-server[01]",   // no leading zeros in positional predicate
+		"/exsys:system/exsys:hostname[1]",      // positional predicate only on leaf-list
+		"/exsys:system/exsys:interface[1]",     // not a list positional predicate
+		"/exsys:system/exsys:dns-server[2][3]", // duplicate positional predicates
+		"/exsys:system/exsys:dns-server[2][.='1.1.1.1']",
 	}
 	for _, bad := range invalidIDs {
 		if _, err := ParseInstanceID(s, bad); err == nil || err.Tag != model.TagInvalidValue {
@@ -489,6 +509,7 @@ func TestLeafRefPathSyntax(t *testing.T) {
 		{"../../exsys:system/exsys:interface[exsys:name=current()/../exsys:name]/exsys:mtu", "../../exsys:system/exsys:interface[exsys:name=current()/../exsys:name]/exsys:mtu"},
 		{"/if:interfaces/if:interface[if:name=current()/../exsys:name]/if:enabled", "/if:interfaces/if:interface[if:name=current()/../exsys:name]/if:enabled"},
 		{`/exsys:system/exsys:interface[exsys:name='a\'b\\c']/exsys:mtu`, `/exsys:system/exsys:interface[exsys:name='a\'b\\c']/exsys:mtu`},
+		{`/exsys:system/exsys:interface[exsys:name="eth0"]/exsys:mtu`, `/exsys:system/exsys:interface[exsys:name='eth0']/exsys:mtu`},
 		{"/exsys:system / exsys:interface[ exsys:name = current() / .. / exsys:name ] / exsys:mtu", "/exsys:system/exsys:interface[exsys:name=current()/../exsys:name]/exsys:mtu"},
 	}
 	for _, tc := range valid {
@@ -506,13 +527,15 @@ func TestLeafRefPathSyntax(t *testing.T) {
 		}
 	}
 	invalid := []string{
-		"", "/", "name", "../unqualified", "current()/../exsys:name",
+		"", "/", "name", "exsys:name" /* RFC 7950 relative path must start ../ */, "../unqualified", "current()/../exsys:name",
 		"/exsys:system/", "/exsys:system/exsys:interface[exsys:name]",
 		"/exsys:system/exsys:interface[exsys:name=foo]",
 		"/exsys:system/exsys:interface[exsys:name='x]",
 		"/exsys:system/exsys:interface[exsys:name=current()]",
 		"/exsys:system/exsys:interface[exsys:name='x']extra",
 		"../exsys:interface[exsys:name=current()/]",
+		"../exsys:interface/../exsys:other", // '..' only allowed as leading relative steps
+		"/exsys:system/../exsys:other",      // absolute path cannot contain '..'
 	}
 	for _, bad := range invalid {
 		if p, err := ParseLeafRefPath(bad); err == nil || err.Tag != model.TagInvalidValue {
@@ -539,15 +562,23 @@ func TestLeafRefPathSyntax(t *testing.T) {
 
 func TestParseDefaultExampleSystem(t *testing.T) {
 	mod := "example-system"
+	otherMod := "ifm"
 	base := model.QName{Module: mod, Name: "interface-type"}
 	eth := model.QName{Module: mod, Name: "ethernet"}
+	otherEth := model.QName{Module: otherMod, Name: "eth"}
 	s := &model.Schema{
-		Modules: []*model.Module{{Name: mod, Revision: "2026-12-25", Namespace: "urn:example:yang:example-system", Prefix: "exsys"}},
+		Modules: []*model.Module{
+			{Name: mod, Revision: "2026-12-25", Namespace: "urn:example:yang:example-system", Prefix: "exsys"},
+			{Name: otherMod, Revision: "2018-02-20", Namespace: "urn:example:yang:ifm", Prefix: "if"},
+		},
 		IdentityIndex: map[model.QName]*model.Identity{
-			base: {QName: base},
-			eth:  {QName: eth, Bases: []model.QName{base}},
+			base:     {QName: base},
+			eth:      {QName: eth, Bases: []model.QName{base}},
+			otherEth: {QName: otherEth, Bases: []model.QName{base}},
 		},
 	}
+	// W1 builds prefixes from the module/import statements.
+	prefixes := map[string]string{"exsys": mod, "if": otherMod}
 	idref := &model.Type{Kind: model.TypeIdentityRef, IdentityBases: []model.QName{base}}
 	union := &model.Type{Kind: model.TypeUnion, Union: []*model.Type{
 		&model.Type{Kind: model.TypeUint16},
@@ -564,15 +595,19 @@ func TestParseDefaultExampleSystem(t *testing.T) {
 	}{
 		// example-system: leaf type is identityref base interface-type default ethernet
 		{"identityref default unprefixed", idref, mod, "ethernet", "example-system:ethernet"},
+		{"identityref default own YANG prefix", idref, mod, "exsys:ethernet", "example-system:ethernet"},
+		{"identityref default imported YANG prefix", idref, mod, "if:eth", "ifm:eth"},
 		{"identityref default qualified", idref, mod, "example-system:ethernet", "example-system:ethernet"},
 		{"union default picks uint16", union, mod, "1500", "1500"},
-		{"union default picks identityref", union, mod, "ethernet", "example-system:ethernet"},
+		{"union default picks identityref unprefixed", union, mod, "ethernet", "example-system:ethernet"},
+		{"union default picks identityref prefixed", union, mod, "if:eth", "ifm:eth"},
 		{"enum default", enum, mod, "up", "up"},
 		{"string default preserved", &model.Type{Kind: model.TypeString}, mod, "ethernet", "ethernet"},
+		{"string default with colon not rewritten", &model.Type{Kind: model.TypeString}, mod, "exsys:literal", "exsys:literal"},
 		{"uint16 default canonical", &model.Type{Kind: model.TypeUint16}, mod, "001500", "1500"},
 	}
 	for _, tc := range cases {
-		got, err := ParseDefault(s, tc.typ, tc.module, tc.in)
+		got, err := ParseDefault(s, tc.typ, tc.module, prefixes, tc.in)
 		if err != nil {
 			t.Fatalf("%s: ParseDefault(%q) failed: %v", tc.name, tc.in, err)
 		}
@@ -586,11 +621,137 @@ func TestParseDefaultExampleSystem(t *testing.T) {
 		in   string
 	}{
 		{"unknown identity", idref, "nope"},
+		{"unknown YANG prefix", idref, "zz:eth"},
 		{"base identity not assignable", idref, "interface-type"},
 		{"bad enum", enum, "broken"},
 	} {
-		if _, err := ParseDefault(s, tc.typ, mod, tc.in); err == nil || err.Tag != model.TagInvalidValue {
+		if _, err := ParseDefault(s, tc.typ, mod, prefixes, tc.in); err == nil || err.Tag != model.TagInvalidValue {
 			t.Fatalf("%s: error = %v, want invalid-value", tc.name, err)
 		}
+	}
+}
+
+func TestRFC7951Int64Uint64DecimalJSONStrings(t *testing.T) {
+	int64t := &model.Type{Kind: model.TypeInt64}
+	uint64t := &model.Type{Kind: model.TypeUint64}
+	dec := &model.Type{Kind: model.TypeDecimal64, FractionDigits: 2}
+	u16 := &model.Type{Kind: model.TypeUint16}
+	s := &model.Schema{}
+
+	// int64: JSON string only.
+	if v, err := ParseJSON(s, int64t, JSONString, "-9223372036854775808"); err != nil || v.Kind != model.KindInt64 || v.Str != "-9223372036854775808" {
+		t.Fatalf("int64 JSON string = %+v, %v", v, err)
+	}
+	if _, err := ParseJSON(s, int64t, JSONNumber, "123"); err == nil {
+		t.Fatal("int64 accepted JSON number (RFC 7951 §6.1 requires JSON string)")
+	}
+	if err := Validate(s, int64t, model.Int64Value(-9223372036854775808)); err != nil {
+		t.Fatalf("Validate int64 = %v", err)
+	}
+	if err := Validate(s, int64t, model.IntValue(1)); err == nil {
+		t.Fatal("Validate accepted KindInt for int64")
+	}
+
+	// uint64: JSON string only.
+	if v, err := ParseJSON(s, uint64t, JSONString, "18446744073709551615"); err != nil || v.Kind != model.KindUint64 || v.Str != "18446744073709551615" {
+		t.Fatalf("uint64 JSON string = %+v, %v", v, err)
+	}
+	if _, err := ParseJSON(s, uint64t, JSONNumber, "1"); err == nil {
+		t.Fatal("uint64 accepted JSON number (RFC 7951 §6.1 requires JSON string)")
+	}
+	if _, err := ParseJSON(s, uint64t, JSONString, "-1"); err == nil {
+		t.Fatal("uint64 accepted negative JSON string")
+	}
+	if err := Validate(s, uint64t, model.Uint64Value(18446744073709551615)); err != nil {
+		t.Fatalf("Validate uint64 = %v", err)
+	}
+
+	// decimal64: JSON string only.
+	if v, err := ParseJSON(s, dec, JSONString, "12.5"); err != nil || v.Kind != model.KindDecimal || v.Str != "12.50" {
+		t.Fatalf("decimal JSON string = %+v, %v", v, err)
+	}
+	if _, err := ParseJSON(s, dec, JSONNumber, "12.5"); err == nil {
+		t.Fatal("decimal64 accepted JSON number (RFC 7951 §6.1 requires JSON string)")
+	}
+	if err := Validate(s, dec, model.DecimalValue("12.50")); err != nil {
+		t.Fatalf("Validate decimal = %v", err)
+	}
+
+	// Strict JSON number / numeric-string lexical (no '+', no leading zeros).
+	for _, bad := range []string{"+5", "007", "01", ".5", "1.", "1e2", "0x10", " 1", "1 "} {
+		if _, err := ParseJSON(s, u16, JSONNumber, bad); err == nil {
+			t.Fatalf("uint16 accepted invalid JSON number token %q", bad)
+		}
+	}
+	for _, bad := range []string{"+5", "007", "01", " 5", "5 ", "1e2"} {
+		if _, err := ParseJSON(s, int64t, JSONString, bad); err == nil {
+			t.Fatalf("int64 accepted non-canonical JSON string %q", bad)
+		}
+		if _, err := ParseJSON(s, dec, JSONString, bad); err == nil {
+			t.Fatalf("decimal accepted non-canonical JSON string %q", bad)
+		}
+	}
+	if v, err := ParseJSON(s, u16, JSONNumber, "42"); err != nil || v != model.UintValue(42) {
+		t.Fatalf("uint16 JSON number 42 = %+v, %v", v, err)
+	}
+	// "-0" is a valid JSON number token, but not a valid uint lexical value.
+	if _, err := ParseJSON(s, u16, JSONNumber, "-0"); err == nil {
+		t.Fatal("uint16 accepted JSON number -0")
+	}
+	if v, err := ParseJSON(s, &model.Type{Kind: model.TypeInt32}, JSONNumber, "-0"); err != nil || v != model.IntValue(0) {
+		t.Fatalf("int32 JSON number -0 = %+v, %v", v, err)
+	}
+
+	// Union JSON category selection with int64 vs uint16.
+	u := &model.Type{Kind: model.TypeUnion, Union: []*model.Type{int64t, u16}}
+	if v, err := ParseJSON(s, u, JSONNumber, "42"); err != nil || v != model.UintValue(42) {
+		t.Fatalf("union[int64,uint16] JSON number = %+v, %v (want uint16)", v, err)
+	}
+	if v, err := ParseJSON(s, u, JSONString, "42"); err != nil || v != model.Int64Value(42) {
+		t.Fatalf("union[int64,uint16] JSON string = %+v, %v (want int64)", v, err)
+	}
+
+	// Leafref to int64 carries KindInt64 and is JSON string; leafref to decimal is JSON string.
+	targetI64 := &model.SchemaNode{QName: model.QName{Module: "m", Name: "i64"}, Kind: model.SchemaLeaf, Config: true, Type: int64t}
+	lr := &model.Type{Kind: model.TypeLeafRef, LeafRefPath: "/m:i64", LeafRefTarget: targetI64}
+	if v, err := ParseJSON(s, lr, JSONString, "-7"); err != nil || v.Kind != model.KindInt64 || v.Str != "-7" {
+		t.Fatalf("leafref->int64 JSON string = %+v, %v", v, err)
+	}
+	if _, err := ParseJSON(s, lr, JSONNumber, "7"); err == nil {
+		t.Fatal("leafref->int64 accepted JSON number")
+	}
+}
+
+func TestInstanceIDDoubleQuotesAndPosition(t *testing.T) {
+	types := testTypes()
+	s := testSchema(types)
+	// Double-quoted key value containing a single quote and an escaped double quote.
+	p, err := ParseInstanceID(s, `/exsys:system/exsys:interface[exsys:name="a\"b'c"]/exsys:mtu`)
+	if err != nil {
+		t.Fatalf("double-quoted ParseInstanceID failed: %v", err)
+	}
+	if got, want := p.String(), `/exsys:system/exsys:interface[exsys:name='a"b\'c']/exsys:mtu`; got != want {
+		t.Fatalf("double-quoted canonical = %q, want %q", got, want)
+	}
+	// Positional leaf-list predicate.
+	p, err = ParseInstanceID(s, "/exsys:system/exsys:dns-server[3]")
+	if err != nil {
+		t.Fatalf("positional ParseInstanceID failed: %v", err)
+	}
+	if len(p) != 2 || p[1].Position != 3 || p[1].Value != nil || p.String() != "/exsys:system/exsys:dns-server[3]" {
+		t.Fatalf("positional path = %+v (%q)", p, p.String())
+	}
+	// Positional predicate on ordered-by system leaf-list is rejected.
+	types2 := testTypes()
+	s2 := testSchema(types2)
+	// Build a system-ordered leaf-list schema for the negative case.
+	dns := &model.SchemaNode{QName: model.QName{Module: "exsys", Name: "dns-server"}, Kind: model.SchemaLeafList, Config: true, Type: &model.Type{Kind: model.TypeString}}
+	sys := &model.SchemaNode{
+		QName: model.QName{Module: "exsys", Name: "system"}, Kind: model.SchemaContainer, Config: true,
+		ChildIndex: map[model.QName]*model.SchemaNode{dns.QName: dns},
+	}
+	s2.DataIndex[model.QName{Module: "exsys", Name: "system"}] = sys
+	if _, err := ParseInstanceID(s2, "/exsys:system/exsys:dns-server[1]"); err == nil || err.Tag != model.TagInvalidValue {
+		t.Fatalf("position on ordered-by system leaf-list error = %v, want invalid-value", err)
 	}
 }

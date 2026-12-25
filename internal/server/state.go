@@ -20,7 +20,12 @@ import (
 //     state tree from schema metadata and runtime capabilities.
 //   - internal/netconf (W4): specifies netconf-state fields it serves and adds
 //     dynamic session data (P1) by wrapping the provider if needed; exposes
-//     yang-library/netconf-state through <get>.
+//     yang-library/netconf-state through <get>. netconf-state/capabilities
+//     MUST be generated with netconf.Capabilities(schema) — the same function
+//     hello uses — never duplicated in this package.
+//   - ietf-yang-library's datastore list uses ietf-datastores identities
+//     (ds:running/candidate/startup); models/std must include
+//     ietf-datastores@2018-02-14.
 //   - internal/restconf (W5): exposes the same tree at
 //     /restconf/data/ietf-yang-library:yang-library and
 //     /restconf/data/ietf-netconf-monitoring:netconf-state, filtered by content.

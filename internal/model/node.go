@@ -91,22 +91,45 @@ func (o EditOp) String() string {
 // synthetic trees built directly in tests. DataStore.Edit/Replace reject nil
 // or mismatched Def with bad-element and never rebind it; published nodes
 // always have Op == OpNone (datastore treats edit input trees as read-only and
-// clears Op on its own copies).
+// clears Op on its own copies). Leaf-list edit payloads may also carry
+// per-element operations in ValueOps (parallel to Values; XML EditAttrs
+// decoding); published nodes always have ValueOps nil (datastore copies drop
+// them after applying).
 //
 // Read-only views: protocol layers may build filtered/projected view trees
 // whose container/list-entry nodes are new but whose included subtrees point
 // to immutable snapshot nodes. They must never mutate shared nodes.
 type Node struct {
-	Kind      NodeKind
-	QName     QName
-	Def       *SchemaNode
-	Op        EditOp
-	Value     Value
-	Values    []Value
+	Kind   NodeKind
+	QName  QName
+	Def    *SchemaNode
+	Op     EditOp
+	Value  Value
+	Values []Value
+	// ValueOps is parallel to Values for NodeLeafList edit payloads (XML
+	// EditAttrs decoding): ValueOps[i] is the explicit nc:operation on the
+	// i-th repeated leaf-list element, or OpNone to inherit the node's
+	// effective operation (node.Op else parent/Edit.Op). nil means all values
+	// inherit. If non-nil it MUST have len(ValueOps)==len(Values); otherwise
+	// DataStore.Edit returns bad-element. Stored/published nodes always have
+	// ValueOps nil. See docs/ARCH.md §6.2 for per-value operation semantics.
+	ValueOps  []EditOp
 	Children  map[QName]*Node
 	Entries   []*Node
 	Raw       []byte
 	RawFormat Encoding
+}
+
+// ValueOp returns the effective operation for Values[i]: ValueOps[i] when
+// present and not OpNone, otherwise inherited. It returns OpNone when i is out
+// of range.
+func (n *Node) ValueOp(i int, inherited EditOp) EditOp {
+	if n != nil && i >= 0 && i < len(n.ValueOps) {
+		if op := n.ValueOps[i]; op != OpNone {
+			return op
+		}
+	}
+	return inherited
 }
 
 // NewContainer returns an empty container node with QName q.
@@ -196,6 +219,9 @@ func (n *Node) Clone() *Node {
 	if n.Values != nil {
 		c.Values = append([]Value(nil), n.Values...)
 	}
+	if n.ValueOps != nil {
+		c.ValueOps = append([]EditOp(nil), n.ValueOps...)
+	}
 	if n.Raw != nil {
 		c.Raw = append([]byte(nil), n.Raw...)
 	}
@@ -261,8 +287,8 @@ type Edit struct {
 //
 // A list step with Keys selects one entry; a list step without Keys returns
 // the list node and can be the last step only. A leaf-list step with Value
-// returns the leaf-list node (callers check node.Values for the value).
-// Choice/case names never appear in paths.
+// or Position returns the leaf-list node (callers check node.Values for the
+// value / index Position-1). Choice/case names never appear in paths.
 func (t *Tree) Lookup(p Path) *Node {
 	if t == nil || t.Root == nil {
 		return nil

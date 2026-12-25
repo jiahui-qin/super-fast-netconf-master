@@ -9,7 +9,10 @@ import (
 // EditOptions controls DataStore.Edit.
 type EditOptions struct {
 	// TestOnly validates the edits, lock ownership and all constraints, but
-	// does not publish the result (NETCONF test-option=test-only, P1).
+	// does not publish the result. This is MVP: NETCONF test-option=test-only
+	// (default test-option is test-then-set; only test-option=set is
+	// unsupported in MVP and returns operation-not-supported; docs/ARCH.md
+	// §9.1).
 	TestOnly bool
 }
 

@@ -165,7 +165,14 @@ module example-system {
         type leafref {
           path "/exsys:system/exsys:interface/exsys:name";
         }
-        description "Parent interface name.";
+        description "Parent interface name (absolute leafref, list without predicate).";
+      }
+
+      leaf sibling-name {
+        type leafref {
+          path "../name";
+        }
+        description "Relative leafref fixture: same entry's key name (Y-07).";
       }
 
       leaf payload {
@@ -203,12 +210,14 @@ module example-system {
         description "Opaque application data (anydata test leaf).";
       }
     }
-  }
 
-  augment "/exsys:system/exsys:interface" {
-    leaf description {
-      type string;
-      description "Free-form interface description (augment test leaf).";
+    // Relative augment fixture (Y-04): target "interface" is relative to the
+    // enclosing container "system"; adds leaf description to each entry.
+    augment interface {
+      leaf description {
+        type string;
+        description "Free-form interface description (relative augment fixture).";
+      }
     }
   }
 

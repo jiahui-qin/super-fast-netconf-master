@@ -64,7 +64,9 @@ func ResolveIdentityRefXML(schema *model.Schema, scope XMLNamespaceScope, lexica
 // ResolveInstanceIDXML rewrites every QName token (prefix:local) outside
 // quoted predicate/leaf-list values from XML prefix to module name, so the
 // result is canonical module-qualified and can be passed to
-// internal/value.Parse for an instance-identifier leaf.
+// internal/value.Parse for an instance-identifier leaf. Both single- and
+// double-quoted values (RFC 7950 quoted-string) are copied verbatim; positional
+// predicates like [2] contain no QName and pass through unchanged.
 //
 // Prefixes inside quoted values are left untouched: they are data values, not
 // QName tokens. If a quoted value is typed as identityref (an identityref list
@@ -85,8 +87,10 @@ func ResolveInstanceIDXML(schema *model.Schema, scope XMLNamespaceScope, lexical
 	i := 0
 	for i < len(lexical) {
 		c := lexical[i]
-		if c == '\'' {
-			// Quoted value: copy verbatim (respect backslash escapes).
+		if c == '\'' || c == '"' {
+			// Quoted value (RFC 7950 accepts both single and double quotes):
+			// copy verbatim, respecting backslash escapes.
+			quote := c
 			b.WriteByte(c)
 			i++
 			closed := false
@@ -100,7 +104,7 @@ func ResolveInstanceIDXML(schema *model.Schema, scope XMLNamespaceScope, lexical
 				}
 				b.WriteByte(ch)
 				i++
-				if ch == '\'' {
+				if ch == quote {
 					closed = true
 					break
 				}

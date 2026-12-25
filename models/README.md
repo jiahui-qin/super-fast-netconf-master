@@ -4,8 +4,9 @@ YANG models shipped with lighty-go. `models.go` embeds `std/` and `examples/`
 into the binary via `go:embed`.
 
 - `std/` — standard IETF/IANA models (embedded; populated in M4).
-- `examples/` — `example-system@2026-12-25.yang` (minimal P0, committed) and
-  planned P1 companions (see `examples/README.md`).
+- `examples/` — `example-system@2026-12-25.yang` (minimal P0, relative
+  augment/relative leafref) and `example-augment@2026-12-25.yang` (absolute
+  cross-module augment), plus planned P1 companions (see `examples/README.md`).
 - `manifest.json` (planned M4) — name, revision, namespace, source, sha256 and
   dependencies for every shipped model.
 

@@ -57,15 +57,19 @@ func (r *Registry) Schema() *model.Schema { return r.schema }
 //
 // Compiler obligations (contract; docs/ARCH.md §4.2/§7.2): set
 // Type.LeafRefTarget for every leafref and normalize Type.LeafRefPath with
-// internal/value.ParseLeafRefPath; precompile Pattern.Re (RE2, anchored);
-// populate Module.Features with every declared feature name sorted (MVP does
-// not prune by if-feature); normalize SchemaNode.Default/HasDefault/Defaults
-// to canonical lexical values via internal/value.Parse (identityref default
-// in the module's own namespace becomes module:identity, e.g.
-// "example-system:ethernet"); accept and structurally retain P1 statements
-// used by embedded models (action, feature, must, when, anydata,
-// leaf-list/choice default, require-instance false, unique); tolerate unknown
-// extensions. internal/yang may import internal/value.
+// internal/value.ParseLeafRefPath (relative paths must start with "../");
+// precompile Pattern.Re (RE2, anchored); populate Module.Features with every
+// declared feature name sorted (MVP does not prune by if-feature); compile
+// ordered-by into SchemaNode.OrderedBy; normalize SchemaNode.Default/
+// HasDefault/Defaults to canonical lexical values via
+// internal/value.ParseDefault(schema, t, moduleName, prefixes, lexical),
+// where prefixes is the module's YANG prefix->module map (own prefix plus
+// imports). Thus `default ethernet` and `default exsys:ethernet` both become
+// "example-system:ethernet" and `default if:eth` resolves the import prefix;
+// accept and structurally retain P1 statements used by embedded models
+// (action, feature, must, when, anydata, leaf-list/choice default,
+// require-instance false, unique, ordered-by, relative and absolute augment);
+// tolerate unknown extensions. internal/yang may import internal/value.
 //
 // TODO(YANG milestone): implement. The stub keeps the signature stable.
 func (r *Registry) Load(dirs ...string) error { return ErrNotImplemented }

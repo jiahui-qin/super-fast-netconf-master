@@ -1,0 +1,27 @@
+module example-augment {
+  yang-version 1.1;
+  namespace "urn:example:yang:example-augment";
+  prefix exaug;
+
+  import example-system {
+    prefix exsys;
+    revision-date 2026-12-25;
+  }
+
+  organization "lighty-go";
+  description
+    "Absolute cross-module augment fixture (Y-04). Patch nodes added by this
+     module carry QName module example-augment (not example-system) in XML
+     namespaces and JSON module-qualified names.";
+
+  revision 2026-12-25 {
+    description "Initial absolute augment fixture.";
+  }
+
+  augment "/exsys:system/exsys:interface" {
+    leaf qos-policy {
+      type string;
+      description "Absolute augment leaf owned by module example-augment.";
+    }
+  }
+}

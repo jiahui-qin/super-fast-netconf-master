@@ -49,10 +49,18 @@ func (d DefaultOperation) String() string {
 //   - DefaultNone: walk the tree; a node with effective op (own Node.Op, else
 //     inherited from an ancestor that had an explicit op) is emitted as a
 //     path-addressed edit. Nodes with no explicit op and no explicit-op
-//     ancestor are skipped. Paths through list entries are built from schema
-//     keys read from the entry payload (missing/invalid key is missing-element
-//     or invalid-value). A list node with an explicit op and entries emits
-//     per-entry edits (or the list path for an empty list delete/replace).
+//     ancestor are skipped (except a leaf-list node that has any explicit
+//     per-value ValueOps entry: it is emitted at the leaf-list path with
+//     Edit.Op = OpMerge and Node.Op = OpNone so the ValueOps apply). Paths
+//     through list entries are built from schema keys read from the entry
+//     payload (missing/invalid key is missing-element or invalid-value). A
+//     list node with an explicit op and entries emits per-entry edits (or the
+//     list path for an empty list delete/replace).
+//   - Leaf-list payloads: codec aggregates repeated XML leaf-list elements
+//     into one NodeLeafList with Values + parallel ValueOps (per-element
+//     nc:operation); EditsFromTree passes the node through unchanged for
+//     merge/replace roots so per-value create/delete/remove/merge operations
+//     are preserved (docs/ARCH.md §6.2/§7.1).
 //   - Payload nodes are not mutated.
 //
 // Status: foundation stub (W4 implements; tests listed in docs/ARCH.md §12.1).

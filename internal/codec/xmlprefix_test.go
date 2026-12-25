@@ -121,6 +121,21 @@ func TestResolveInstanceIDXMLPrefix(t *testing.T) {
 		t.Fatalf("quoted rewrite = %q, want %q", got, wantQ)
 	}
 
+	// Double-quoted values are also data (RFC 7950 quoted-string) and untouched;
+	// positional predicates contain no QName.
+	got, err = ResolveInstanceIDXML(schema, scope, `/exsys:system/exsys:interface[exsys:name="exsys:keep"]/exsys:mtu`)
+	if err != nil {
+		t.Fatalf("ResolveInstanceIDXML(double quotes) = %v", err)
+	}
+	wantDQ := `/example-system:system/example-system:interface[example-system:name="exsys:keep"]/example-system:mtu`
+	if got != wantDQ {
+		t.Fatalf("double-quoted rewrite = %q, want %q", got, wantDQ)
+	}
+	got, err = ResolveInstanceIDXML(schema, scope, "/exsys:system/exsys:dns-server[2]")
+	if err != nil || got != "/example-system:system/example-system:dns-server[2]" {
+		t.Fatalf("positional rewrite = %q, %v", got, err)
+	}
+
 	if _, err := ResolveInstanceIDXML(schema, scope, "/nope:system/exsys:interface[exsys:name='e']/exsys:mtu"); err == nil || err.Tag != model.TagUnknownNamespace {
 		t.Fatalf("unbound prefix error = %v, want unknown-namespace", err)
 	}

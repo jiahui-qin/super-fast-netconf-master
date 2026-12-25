@@ -282,9 +282,37 @@ type SchemaNode struct {
 	// unbounded.
 	MinElements uint32
 	MaxElements uint32
+	// OrderedBy is the effective YANG ordered-by value for list/leaf-list
+	// (zero value OrderedBySystem). MVP compiles and preserves it; codec and
+	// datastore preserve Node.Entries/Values order for both values; RFC 7950
+	// positional predicates ([N]) are only valid on ordered-by user
+	// leaf-lists; RESTCONF insert/point parameters are P2.
+	OrderedBy OrderedBy
 
 	// DefaultCase is the default case name for a SchemaChoice.
 	DefaultCase string
+}
+
+// OrderedBy reflects the YANG ordered-by statement for lists and leaf-lists.
+type OrderedBy uint8
+
+const (
+	// OrderedBySystem is the default (system-determined order).
+	OrderedBySystem OrderedBy = iota
+	// OrderedByUser preserves user-specified order.
+	OrderedByUser
+)
+
+// String returns the YANG spelling of o.
+func (o OrderedBy) String() string {
+	switch o {
+	case OrderedBySystem:
+		return "system"
+	case OrderedByUser:
+		return "user"
+	default:
+		return "unknown"
+	}
 }
 
 // Child returns the direct data child with QName q, looking through

@@ -1,6 +1,9 @@
 package model
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // KeyValue is one list key predicate (or leaf-list value predicate) in a Path.
 type KeyValue struct {
@@ -10,14 +13,20 @@ type KeyValue struct {
 
 // PathStep is one node in a data-tree path.
 //
-//   - Container/leaf: Keys empty, Value nil.
+//   - Container/leaf: Keys empty, Value nil, Position 0.
 //   - List: Keys holds the key values in schema key order (complete key set
 //     addresses one list entry; empty Keys addresses the list collection).
-//   - Leaf-list: Value addresses one leaf-list entry; Keys is empty.
+//   - Leaf-list: Value addresses one leaf-list entry by value, OR Position
+//     (1-based) addresses it by RFC 7950 positional predicate `[N]`; Keys is
+//     empty. Position and Value are mutually exclusive.
+//
+// Position follows RFC 7950 instance-identifier positional predicates (for
+// ordered-by user leaf-lists); Path.String renders it as `[N]`.
 type PathStep struct {
-	QName QName
-	Keys  []KeyValue
-	Value *Value
+	QName    QName
+	Keys     []KeyValue
+	Value    *Value
+	Position uint64 // 1-based leaf-list position; 0 = unset
 }
 
 // Path is an absolute data-tree path from the datastore root.
@@ -47,6 +56,11 @@ func (p Path) String() string {
 			b.WriteString("[.='")
 			b.WriteString(escapePathValue(st.Value.Str))
 			b.WriteString("']")
+		}
+		if st.Position > 0 {
+			b.WriteString("[")
+			b.WriteString(strconv.FormatUint(st.Position, 10))
+			b.WriteString("]")
 		}
 	}
 	return b.String()
@@ -90,6 +104,7 @@ func (p Path) Clone() Path {
 			v := *st.Value
 			out[i].Value = &v
 		}
+		out[i].Position = st.Position
 	}
 	return out
 }
@@ -100,7 +115,7 @@ func (p Path) Equal(other Path) bool {
 		return false
 	}
 	for i := range p {
-		if p[i].QName != other[i].QName || len(p[i].Keys) != len(other[i].Keys) {
+		if p[i].QName != other[i].QName || len(p[i].Keys) != len(other[i].Keys) || p[i].Position != other[i].Position {
 			return false
 		}
 		for j := range p[i].Keys {

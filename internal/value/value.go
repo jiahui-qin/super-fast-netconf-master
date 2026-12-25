@@ -207,13 +207,19 @@ func ParseJSON(schema *model.Schema, t *model.Type, kind JSONKind, token string)
 		}
 		return parseBool(token)
 	case JSONNumber:
+		// RFC 7951 §6.1: only int8/int16/int32 and uint8/uint16/uint32 are
+		// JSON numbers. int64/uint64/decimal64 MUST be JSON strings (handled
+		// in the JSONString branch below).
+		if !isJSONNumberToken(token) {
+			return model.Value{}, invalid("token %q is not a valid JSON number", token)
+		}
 		switch t.Kind {
-		case model.TypeInt8, model.TypeInt16, model.TypeInt32, model.TypeInt64:
+		case model.TypeInt8, model.TypeInt16, model.TypeInt32:
 			return parseInt(t, token)
-		case model.TypeUint8, model.TypeUint16, model.TypeUint32, model.TypeUint64:
+		case model.TypeUint8, model.TypeUint16, model.TypeUint32:
 			return parseUint(t, token)
-		case model.TypeDecimal64:
-			return parseDecimal(t, token)
+		case model.TypeInt64, model.TypeUint64, model.TypeDecimal64:
+			return model.Value{}, invalid("RFC 7951 requires %s to be encoded as a JSON string, not a JSON number", t.Kind)
 		default:
 			return model.Value{}, invalid("JSON number is not valid for type %s", t.Kind)
 		}
@@ -231,6 +237,19 @@ func ParseJSON(schema *model.Schema, t *model.Type, kind JSONKind, token string)
 			return parseIdentityRef(schema, t, token)
 		case model.TypeInstanceIdentifier:
 			return parseInstanceIDValue(schema, t, token)
+		case model.TypeInt64, model.TypeUint64:
+			if !isStrictIntegerToken(token) {
+				return model.Value{}, invalid("JSON string %q is not a canonical integer representation for %s", token, t.Kind)
+			}
+			if t.Kind == model.TypeInt64 {
+				return parseInt(t, token)
+			}
+			return parseUint(t, token)
+		case model.TypeDecimal64:
+			if !isStrictDecimalToken(token) {
+				return model.Value{}, invalid("JSON string %q is not a valid decimal64 representation", token)
+			}
+			return parseDecimal(t, token)
 		default:
 			return model.Value{}, invalid("JSON string is not valid for type %s", t.Kind)
 		}
@@ -259,12 +278,19 @@ func jsonCompatible(eff *model.Type, kind JSONKind) bool {
 	case JSONBool:
 		return eff.Kind == model.TypeBoolean
 	case JSONNumber:
-		return isNumeric(eff.Kind)
+		// RFC 7951 §6.1: only 32-bit-or-smaller integers are JSON numbers.
+		switch eff.Kind {
+		case model.TypeInt8, model.TypeInt16, model.TypeInt32,
+			model.TypeUint8, model.TypeUint16, model.TypeUint32:
+			return true
+		}
+		return false
 	case JSONString:
 		switch eff.Kind {
 		case model.TypeString, model.TypeBinary, model.TypeBits,
 			model.TypeEnumeration, model.TypeIdentityRef,
-			model.TypeInstanceIdentifier:
+			model.TypeInstanceIdentifier,
+			model.TypeInt64, model.TypeUint64, model.TypeDecimal64:
 			return true
 		}
 		return false
@@ -272,14 +298,113 @@ func jsonCompatible(eff *model.Type, kind JSONKind) bool {
 	return false
 }
 
-func isNumeric(k model.TypeKind) bool {
-	switch k {
-	case model.TypeInt8, model.TypeInt16, model.TypeInt32, model.TypeInt64,
-		model.TypeUint8, model.TypeUint16, model.TypeUint32, model.TypeUint64,
-		model.TypeDecimal64:
-		return true
+// isJSONNumberToken validates RFC 8259 JSON number syntax: optional '-', an
+// integer part (0 or [1-9][0-9]*), optional fraction ('.' 1*digit) and optional
+// exponent (e/E [+-] 1*digit). This rejects "+5", "007", ".5", "1.", "0x10".
+// Note: YANG int/uint/decimal parsing in this package does not implement
+// exponent notation, so "1e2" passes this lexical check but is then rejected
+// by parseInt/parseDecimal as invalid (documented MVP limitation).
+func isJSONNumberToken(s string) bool {
+	i := 0
+	if i < len(s) && s[i] == '-' {
+		i++
 	}
-	return false
+	if i >= len(s) {
+		return false
+	}
+	if s[i] == '0' {
+		i++
+	} else if s[i] >= '1' && s[i] <= '9' {
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	} else {
+		return false
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		start := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		start := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	return i == len(s)
+}
+
+// isStrictIntegerToken validates the canonical integer form accepted in JSON
+// strings for int64/uint64: optional '-', no '+', no leading zeros, no
+// whitespace/exponent. Caller enforces the unsigned range for uint64.
+func isStrictIntegerToken(s string) bool {
+	i := 0
+	if i < len(s) && s[i] == '-' {
+		i++
+	}
+	if i >= len(s) {
+		return false
+	}
+	if s[i] == '0' {
+		return i == len(s)-1
+	}
+	if s[i] < '1' || s[i] > '9' {
+		return false
+	}
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return i == len(s)
+}
+
+// isStrictDecimalToken validates the decimal string form accepted for
+// decimal64 JSON strings: optional '-', canonical integer part (no leading
+// zeros except "0"), optional fraction ('.' 1*digits), no '+', whitespace or
+// exponent. Fraction length is checked by parseDecimal against fraction-digits.
+func isStrictDecimalToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[i] == '-' {
+		i++
+	}
+	if i >= len(s) {
+		return false
+	}
+	if s[i] == '0' {
+		i++
+	} else if s[i] >= '1' && s[i] <= '9' {
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	} else {
+		return false
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		start := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	return i == len(s)
 }
 
 // Validate checks that v is a canonical Value valid for t (and schema for
@@ -325,8 +450,10 @@ func Validate(schema *model.Schema, t *model.Type, v model.Value) *model.Error {
 
 func jsonKindForValue(k model.ValueKind) (JSONKind, bool) {
 	switch k {
-	case model.KindInt, model.KindUint, model.KindDecimal:
+	case model.KindInt, model.KindUint:
 		return JSONNumber, true
+	case model.KindInt64, model.KindUint64, model.KindDecimal:
+		return JSONString, true
 	case model.KindBool:
 		return JSONBool, true
 	case model.KindEmpty:
@@ -417,6 +544,9 @@ func parseInt(t *model.Type, raw string) (model.Value, *model.Error) {
 	if err := checkRangesSigned(t.Ranges, t.Kind, n); err != nil {
 		return model.Value{}, err
 	}
+	if t.Kind == model.TypeInt64 {
+		return model.Int64Value(n), nil
+	}
 	return model.IntValue(n), nil
 }
 
@@ -435,6 +565,9 @@ func parseUint(t *model.Type, raw string) (model.Value, *model.Error) {
 	}
 	if err := checkRangesUnsigned(t.Ranges, t.Kind, n); err != nil {
 		return model.Value{}, err
+	}
+	if t.Kind == model.TypeUint64 {
+		return model.Uint64Value(n), nil
 	}
 	return model.UintValue(n), nil
 }
@@ -702,7 +835,12 @@ func formatDecimal(scaled int64, fd int) string {
 }
 
 func parseBinary(t *model.Type, raw string) (model.Value, *model.Error) {
-	// Strict base64: no surrounding or embedded whitespace.
+	// Strict base64 (RFC 4648 standard alphabet + padding): reject CR/LF and
+	// all whitespace. Go's base64.StdEncoding.DecodeString silently ignores
+	// '\r' and '\n', so validate the alphabet and length explicitly first.
+	if !isStrictBase64(raw) {
+		return model.Value{}, invalid("value is not strict base64 (only A-Z a-z 0-9 + / =, padded, no whitespace)")
+	}
 	b, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
 		return model.Value{}, invalid("value is not valid base64: %v", err)
@@ -711,6 +849,30 @@ func parseBinary(t *model.Type, raw string) (model.Value, *model.Error) {
 		return model.Value{}, err
 	}
 	return model.BinaryValue(b), nil
+}
+
+// isStrictBase64 checks standard base64 alphabet, padded length multiple of
+// four, and '=' only in the final two positions. Empty input is valid.
+func isStrictBase64(s string) bool {
+	if s == "" {
+		return true
+	}
+	if len(s)%4 != 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '+', c == '/':
+		case c == '=':
+			if i < len(s)-2 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func parseBits(t *model.Type, raw string) (model.Value, *model.Error) {
@@ -841,21 +1003,43 @@ func ParseInstanceID(schema *model.Schema, lexical string) (model.Path, *model.E
 		step := model.PathStep{QName: q}
 		for i < len(s) && s[i] == '[' {
 			i++
-			kstart := i
-			for i < len(s) && s[i] != '=' {
+			for i < len(s) && s[i] == ' ' {
+				i++
+			}
+			pstart := i
+			for i < len(s) && s[i] != '=' && s[i] != ']' {
 				i++
 			}
 			if i >= len(s) {
 				return nil, invalid("unterminated predicate in instance-identifier %q", lexical)
 			}
-			keyName := strings.TrimSpace(s[kstart:i])
+			predTok := strings.TrimSpace(s[pstart:i])
+			if s[i] == ']' {
+				// RFC 7950 positional predicate: "[" positive-integer-value "]".
+				i++ // ']'
+				if predTok == "" || predTok[0] == '0' || !allDigits(predTok) {
+					return nil, invalid("invalid positional predicate [%s] in instance-identifier %q", predTok, lexical)
+				}
+				pos, perr := strconv.ParseUint(predTok, 10, 64)
+				if perr != nil || pos == 0 {
+					return nil, invalid("invalid positional predicate [%s] in instance-identifier %q", predTok, lexical)
+				}
+				if step.Position != 0 || step.Value != nil || len(step.Keys) > 0 {
+					return nil, invalid("mixed or duplicate predicates in instance-identifier %q", lexical)
+				}
+				step.Position = pos
+				continue
+			}
+			// Key or leaf-list value predicate: "[" key "=" quoted "]".
+			keyName := predTok
 			i++ // '='
 			for i < len(s) && s[i] == ' ' {
 				i++
 			}
-			if i >= len(s) || s[i] != '\'' {
-				return nil, invalid("predicate value must be single-quoted in instance-identifier %q", lexical)
+			if i >= len(s) || (s[i] != '\'' && s[i] != '"') {
+				return nil, invalid("predicate value must be single- or double-quoted in instance-identifier %q", lexical)
 			}
+			quote := s[i]
 			i++
 			var vb strings.Builder
 			closed := false
@@ -869,7 +1053,7 @@ func ParseInstanceID(schema *model.Schema, lexical string) (model.Path, *model.E
 					i += 2
 					continue
 				}
-				if c == '\'' {
+				if c == quote {
 					i++
 					closed = true
 					break
@@ -888,6 +1072,9 @@ func ParseInstanceID(schema *model.Schema, lexical string) (model.Path, *model.E
 			}
 			i++
 			val := vb.String()
+			if step.Position != 0 {
+				return nil, invalid("mixed positional and value predicates in instance-identifier %q", lexical)
+			}
 			if keyName == "." {
 				if step.Value != nil {
 					return nil, invalid("duplicate leaf-list predicate in instance-identifier %q", lexical)
@@ -935,6 +1122,9 @@ func normalizeInstanceID(schema *model.Schema, raw model.Path) (model.Path, *mod
 		}
 		switch def.Kind {
 		case model.SchemaList:
+			if st.Position != 0 {
+				return nil, invalid("list %s does not accept positional predicates", st.QName)
+			}
 			if len(def.Keys) == 0 {
 				if len(st.Keys) > 0 || st.Value != nil {
 					return nil, invalid("keyless list %s cannot have predicates", st.QName)
@@ -972,6 +1162,12 @@ func normalizeInstanceID(schema *model.Schema, raw model.Path) (model.Path, *mod
 			if len(st.Keys) > 0 {
 				return nil, invalid("leaf-list %s does not accept key predicates", st.QName)
 			}
+			if st.Position != 0 && st.Value != nil {
+				return nil, invalid("leaf-list %s cannot have both positional and value predicates", st.QName)
+			}
+			if st.Position != 0 && def.OrderedBy != model.OrderedByUser {
+				return nil, invalid("positional predicate is only valid for ordered-by user leaf-list %s", st.QName)
+			}
 			if st.Value != nil {
 				if def.Type == nil {
 					return nil, schemaErr("leaf-list %s has no type", st.QName)
@@ -983,7 +1179,7 @@ func normalizeInstanceID(schema *model.Schema, raw model.Path) (model.Path, *mod
 				st.Value = &pv
 			}
 		default:
-			if len(st.Keys) > 0 || st.Value != nil {
+			if len(st.Keys) > 0 || st.Value != nil || st.Position != 0 {
 				return nil, invalid("node %s does not accept predicates", st.QName)
 			}
 		}

@@ -11,10 +11,13 @@ import (
 // Canonical grammar (docs/ARCH.md §7.2; the YANG compiler resolves every
 // prefix to its module name before storing Type.LeafRefPath):
 //
-//	path        = [ "/" ] step { "/" step }        ; absolute if leading "/"
-//	step        = ".." | qname { "[" pred "]" }
+//	path        = absolutePath | relativePath
+//	absolutePath   = "/" nodeStep { "/" nodeStep }
+//	relativePath   = 1*("../") nodeStep { "/" nodeStep }   ; RFC 7950 path-arg
+//	nodeStep       = qname { "[" pred "]" }
+//	step           = ".." | nodeStep
 //	pred        = qname "=" ( quoted | currentExpr )
-//	quoted      = "'" { char | "\" char } "'"
+//	quoted      = "'" { char | "\" char } "'" | DQUOTE { char | "\" char } DQUOTE
 //	currentExpr = "current()" { "/" relStep }
 //	relStep     = ".." | qname
 //	qname       = module-name ":" local-name
@@ -70,6 +73,7 @@ func ParseLeafRefPath(s string) (*LeafRefPath, *model.Error) {
 	if i >= len(s) {
 		return nil, invalid("leafref path %q has no steps", s)
 	}
+	seenNode := false
 	for {
 		i = skipLeafWS(s, i)
 		if i >= len(s) {
@@ -78,6 +82,9 @@ func ParseLeafRefPath(s string) (*LeafRefPath, *model.Error) {
 		if s[i] == '.' && i+1 < len(s) && s[i+1] == '.' {
 			if p.Absolute && len(p.Steps) == 0 {
 				return nil, invalid("absolute leafref path %q cannot start with '..'", s)
+			}
+			if seenNode {
+				return nil, invalid("leafref path %q: '..' is only allowed at the start of a relative path", s)
 			}
 			i += 2
 			j := skipLeafWS(s, i)
@@ -90,6 +97,7 @@ func ParseLeafRefPath(s string) (*LeafRefPath, *model.Error) {
 			if err != nil {
 				return nil, err
 			}
+			seenNode = true
 			step := LeafRefStep{QName: q}
 			i = ni
 			for {
@@ -121,6 +129,12 @@ func ParseLeafRefPath(s string) (*LeafRefPath, *model.Error) {
 	if len(p.Steps) == 0 {
 		return nil, invalid("leafref path %q has no steps", s)
 	}
+	// RFC 7950 path-arg: a relative leafref path MUST start with one or more
+	// "../" steps (relative-path = 1*("../") descendant-path). A bare
+	// "module:name" relative path is not valid YANG.
+	if !p.Absolute && !p.Steps[0].Parent {
+		return nil, invalid("relative leafref path %q must start with '../'", s)
+	}
 	return p, nil
 }
 
@@ -144,7 +158,8 @@ func parseLeafPred(s string, i int) (LeafRefPred, int, *model.Error) {
 	i = skipLeafWS(s, i)
 	var pred LeafRefPred
 	pred.Key = key
-	if i < len(s) && s[i] == '\'' {
+	if i < len(s) && (s[i] == '\'' || s[i] == '"') {
+		quote := s[i]
 		i++
 		var b strings.Builder
 		closed := false
@@ -158,7 +173,7 @@ func parseLeafPred(s string, i int) (LeafRefPred, int, *model.Error) {
 				i += 2
 				continue
 			}
-			if c == '\'' {
+			if c == quote {
 				i++
 				closed = true
 				break
