@@ -178,7 +178,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	sshCfg.AddHostKey(signer)
 
-	ln, err := net.Listen("tcp", s.cfg.Addr)
+	lc := net.ListenConfig{}
+	lc.SetMultipathTCP(false)
+	ln, err := lc.Listen(ctx, "tcp", s.cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("netconf: listen %s: %w", s.cfg.Addr, err)
 	}

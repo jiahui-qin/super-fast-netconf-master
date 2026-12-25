@@ -275,6 +275,56 @@ func (c *Codec) EncodeTree(tree *model.Tree, enc model.Encoding, opts api.Encode
 	return res, nil
 }
 
+func encodeDocumentKey(c *Codec, enc model.Encoding, tree bool, opts api.EncodeOptions) model.EncodeCacheKey {
+	return model.EncodeCacheKey{
+		Owner:         c,
+		Encoding:      enc,
+		Tree:          tree,
+		Pretty:        opts.Pretty,
+		NoWrapper:     opts.NoWrapper,
+		Content:       opts.Content,
+		WithDefaults:  opts.WithDefaults,
+		ScopePrefixes: opts.ScopePrefixes,
+	}
+}
+
+// CachedTreeDocument returns previously encoded bytes for an immutable tree,
+// if available for enc/opts. Callers must not mutate the returned slice.
+func (c *Codec) CachedTreeDocument(tree *model.Tree, enc model.Encoding, opts api.EncodeOptions) ([]byte, bool) {
+	if c == nil || tree == nil || tree.Root == nil || !enc.Valid() {
+		return nil, false
+	}
+	return tree.Root.CachedDocument(encodeDocumentKey(c, enc, true, opts))
+}
+
+// CachedNodeDocument returns previously encoded bytes for an immutable node,
+// if available for enc/opts. Callers must not mutate the returned slice.
+func (c *Codec) CachedNodeDocument(node *model.Node, enc model.Encoding, opts api.EncodeOptions) ([]byte, bool) {
+	if c == nil || node == nil || !enc.Valid() {
+		return nil, false
+	}
+	return node.CachedDocument(encodeDocumentKey(c, enc, false, opts))
+}
+
+func appendCachedDocument(dst []byte, node *model.Node, key model.EncodeCacheKey) ([]byte, bool) {
+	if data, ok := node.CachedDocument(key); ok {
+		return append(dst, data...), true
+	}
+	return dst, false
+}
+
+func storeCachedDocument(node *model.Node, key model.EncodeCacheKey, out []byte, orig int) {
+	if node == nil || !node.Immutable() {
+		return
+	}
+	if _, ok := node.CachedDocument(key); ok {
+		return
+	}
+	data := make([]byte, len(out)-orig)
+	copy(data, out[orig:])
+	node.StoreDocument(key, data)
+}
+
 // AppendTree appends the encoded tree document to dst.
 func (c *Codec) AppendTree(dst []byte, tree *model.Tree, enc model.Encoding, opts api.EncodeOptions) ([]byte, error) {
 	if err := c.requireSchema(); err != nil {
@@ -286,6 +336,10 @@ func (c *Codec) AppendTree(dst []byte, tree *model.Tree, enc model.Encoding, opt
 	if tree == nil || tree.Root == nil {
 		return dst, model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
 			"codec: cannot encode a nil tree or root")
+	}
+	key := encodeDocumentKey(c, enc, true, opts)
+	if out, ok := appendCachedDocument(dst, tree.Root, key); ok {
+		return out, nil
 	}
 	orig := len(dst)
 	var out []byte
@@ -308,6 +362,7 @@ func (c *Codec) AppendTree(dst []byte, tree *model.Tree, enc model.Encoding, opt
 		}
 		return dst, err
 	}
+	storeCachedDocument(tree.Root, key, out, orig)
 	return out, nil
 }
 
@@ -340,6 +395,10 @@ func (c *Codec) AppendNode(dst []byte, node *model.Node, enc model.Encoding, opt
 		return dst, model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
 			"codec: cannot encode a nil node")
 	}
+	key := encodeDocumentKey(c, enc, false, opts)
+	if out, ok := appendCachedDocument(dst, node, key); ok {
+		return out, nil
+	}
 	orig := len(dst)
 	var out []byte
 	var err *model.Error
@@ -361,6 +420,7 @@ func (c *Codec) AppendNode(dst []byte, node *model.Node, enc model.Encoding, opt
 		}
 		return dst, err
 	}
+	storeCachedDocument(node, key, out, orig)
 	return out, nil
 }
 
@@ -369,6 +429,22 @@ func (c *Codec) EncodeTreeTo(w io.Writer, tree *model.Tree, enc model.Encoding, 
 	if w == nil {
 		return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
 			"codec: EncodeTreeTo requires a non-nil writer")
+	}
+	if err := c.requireSchema(); err != nil {
+		return err
+	}
+	if err := validateEncodeOptions(opts); err != nil {
+		return err
+	}
+	if tree != nil && tree.Root != nil && enc.Valid() {
+		key := encodeDocumentKey(c, enc, true, opts)
+		if data, ok := tree.Root.CachedDocument(key); ok {
+			if werr := writeAll(w, data); werr != nil {
+				return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+					"codec: writing encoded tree failed").WithCause(werr)
+			}
+			return nil
+		}
 	}
 	buf := getEncodeBuf()
 	out, err := c.AppendTree(buf, tree, enc, opts)
@@ -390,6 +466,22 @@ func (c *Codec) EncodeNodeTo(w io.Writer, node *model.Node, enc model.Encoding, 
 	if w == nil {
 		return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
 			"codec: EncodeNodeTo requires a non-nil writer")
+	}
+	if err := c.requireSchema(); err != nil {
+		return err
+	}
+	if err := validateEncodeOptions(opts); err != nil {
+		return err
+	}
+	if node != nil && enc.Valid() {
+		key := encodeDocumentKey(c, enc, false, opts)
+		if data, ok := node.CachedDocument(key); ok {
+			if werr := writeAll(w, data); werr != nil {
+				return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
+					"codec: writing encoded node failed").WithCause(werr)
+			}
+			return nil
+		}
 	}
 	buf := getEncodeBuf()
 	out, err := c.AppendNode(buf, node, enc, opts)

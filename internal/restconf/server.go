@@ -139,7 +139,9 @@ func (s *Server) Start(ctx context.Context) error {
 	if s.cfg.Addr == "" {
 		return errors.New("restconf: empty listen address")
 	}
-	ln, err := net.Listen("tcp", s.cfg.Addr)
+	lc := net.ListenConfig{}
+	lc.SetMultipathTCP(false)
+	ln, err := lc.Listen(ctx, "tcp", s.cfg.Addr)
 	if err != nil {
 		return err
 	}

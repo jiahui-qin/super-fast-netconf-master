@@ -28,7 +28,7 @@ type lexer struct {
 	pos    int
 	line   int
 	col    int
-	buf    []byte // reusable output buffer for escaped/multi-line quoted strings
+	buf    []byte // reusable decode buffer for escaped/multi-line quoted strings
 }
 
 func newLexer(origin, src string) *lexer {
@@ -49,35 +49,50 @@ func (l *lexer) advanceByte() {
 }
 
 func (l *lexer) skipSpaceAndComments() *Error {
-	for l.pos < len(l.src) {
-		c := l.src[l.pos]
+	src := l.src
+	for l.pos < len(src) {
+		c := src[l.pos]
 		switch c {
-		case ' ', '\t', '\r', '\n', '\v', '\f':
-			l.advanceByte()
+		case ' ', '\t', '\r', '\v', '\f':
+			l.pos++
+			l.col++
+			continue
+		case '\n':
+			l.pos++
+			l.line++
+			l.col = 1
 			continue
 		}
-		if c == '/' && l.pos+1 < len(l.src) {
-			switch l.src[l.pos+1] {
+		if c == '/' && l.pos+1 < len(src) {
+			switch src[l.pos+1] {
 			case '/':
-				l.advanceByte()
-				l.advanceByte()
-				for l.pos < len(l.src) && l.src[l.pos] != '\n' {
-					l.advanceByte()
+				l.pos += 2
+				l.col += 2
+				for l.pos < len(src) && src[l.pos] != '\n' {
+					l.pos++
+					l.col++
 				}
 				continue
 			case '*':
 				startLine, startCol := l.line, l.col
-				l.advanceByte()
-				l.advanceByte()
+				l.pos += 2
+				l.col += 2
 				closed := false
-				for l.pos < len(l.src) {
-					if l.src[l.pos] == '*' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '/' {
-						l.advanceByte()
-						l.advanceByte()
+				for l.pos < len(src) {
+					if src[l.pos] == '*' && l.pos+1 < len(src) && src[l.pos+1] == '/' {
+						l.pos += 2
+						l.col += 2
 						closed = true
 						break
 					}
-					l.advanceByte()
+					if src[l.pos] == '\n' {
+						l.pos++
+						l.line++
+						l.col = 1
+					} else {
+						l.pos++
+						l.col++
+					}
 				}
 				if !closed {
 					return parseErr(l.origin, startLine, startCol, "unterminated block comment")
@@ -168,11 +183,30 @@ func (l *lexer) readQuoted(quote byte, openLine, openCol int) (string, *Error) {
 			l.buf = b
 			return "", parseErr(l.origin, openLine, openCol, "unterminated %s-quoted string", quoteName(quote))
 		}
+		// Copy the run of ordinary characters in one slice append.
+		from := l.pos
+		i := from
+		for i < len(l.src) {
+			c := l.src[i]
+			if c == quote || c == '\n' ||
+				(c == '\r' && i+1 < len(l.src) && l.src[i+1] == '\n') ||
+				(quote == '"' && c == '\\') {
+				break
+			}
+			i++
+		}
+		if i > from {
+			b = append(b, l.src[from:i]...)
+			l.pos = i
+			l.col += i - from
+			continue
+		}
 		c := l.src[l.pos]
 		if c == quote {
 			l.advanceByte()
+			s := string(b)
 			l.buf = b[:0]
-			return string(b), nil
+			return s, nil
 		}
 		if quote == '"' && c == '\\' {
 			l.advanceByte()
@@ -216,27 +250,22 @@ func (l *lexer) readQuoted(quote byte, openLine, openCol int) (string, *Error) {
 			}
 			continue
 		}
-		if c == '\n' || (c == '\r' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '\n') {
-			if c == '\r' {
+		if c == '\r' {
+			l.advanceByte()
+		}
+		l.advanceByte()
+		b = append(b, '\n')
+		// Strip leading whitespace up to (and including) the column of
+		// the opening quote.
+		col := 1
+		for l.pos < len(l.src) && (l.src[l.pos] == ' ' || l.src[l.pos] == '\t' || l.src[l.pos] == '\r') && col <= openCol {
+			if l.src[l.pos] == '\r' {
 				l.advanceByte()
+				continue
 			}
 			l.advanceByte()
-			b = append(b, '\n')
-			// Strip leading whitespace up to (and including) the column of
-			// the opening quote.
-			col := 1
-			for l.pos < len(l.src) && (l.src[l.pos] == ' ' || l.src[l.pos] == '\t' || l.src[l.pos] == '\r') && col <= openCol {
-				if l.src[l.pos] == '\r' {
-					l.advanceByte()
-					continue
-				}
-				l.advanceByte()
-				col++
-			}
-			continue
+			col++
 		}
-		b = append(b, c)
-		l.advanceByte()
 	}
 }
 

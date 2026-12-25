@@ -98,6 +98,7 @@ func (r *Registry) Load(dirs ...string) error {
 	// to a directory override can be skipped instead of parsed twice. When no
 	// directory is supplied the embedded set is loaded as before.
 	dirUnits, err := loadDirUnits(dirs)
+	clearPrefEntries()
 	if err != nil {
 		return err
 	}

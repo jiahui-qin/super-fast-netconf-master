@@ -126,6 +126,53 @@ type Node struct {
 	jsonScalar atomic.Pointer[scalarCache]
 	xmlElem    atomic.Pointer[scalarCache]
 	scoped     atomic.Pointer[ScopePrefixCache]
+	encoded    atomic.Pointer[encodedDocument]
+}
+
+// EncodeCacheKey identifies one complete encoded document for an immutable
+// node. Owner is the codec instance (schema) that produced the bytes; all
+// other fields mirror the encode options that affect output.
+type EncodeCacheKey struct {
+	Owner         any
+	Encoding      Encoding
+	Tree          bool
+	Pretty        bool
+	NoWrapper     bool
+	Content       ContentFilter
+	WithDefaults  string
+	ScopePrefixes bool
+}
+
+type encodedDocument struct {
+	key  EncodeCacheKey
+	data []byte
+}
+
+// CachedDocument returns cached encoded bytes for an immutable node when key
+// matches, or nil/false.
+func (n *Node) CachedDocument(key EncodeCacheKey) ([]byte, bool) {
+	if n == nil || !n.immutable {
+		return nil, false
+	}
+	if e := n.encoded.Load(); e != nil && e.key == key {
+		return e.data, true
+	}
+	return nil, false
+}
+
+// StoreDocument caches data as the encoded document for key, replacing any
+// entry with a different key, and returns the winning bytes.
+func (n *Node) StoreDocument(key EncodeCacheKey, data []byte) []byte {
+	e := &encodedDocument{key: key, data: data}
+	for {
+		cur := n.encoded.Load()
+		if cur != nil && cur.key == key {
+			return cur.data
+		}
+		if n.encoded.CompareAndSwap(cur, e) {
+			return data
+		}
+	}
 }
 
 type scalarCache struct {

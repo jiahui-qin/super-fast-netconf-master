@@ -40,6 +40,10 @@ func parseUnit(origin, src string, fromDir bool) (*fileUnit, *Error) {
 }
 
 func parseUnitBytes(origin string, b []byte, fromDir bool) (*fileUnit, *Error) {
+	return parseUnitBytesSHA(origin, b, fromDir, "")
+}
+
+func parseUnitBytesSHA(origin string, b []byte, fromDir bool, sha string) (*fileUnit, *Error) {
 	// The file bytes are freshly read and never mutated; transfer ownership to
 	// the immutable source string without copying 200+ KB of model text.
 	src := ""
@@ -56,7 +60,10 @@ func parseUnitBytes(origin string, b []byte, fromDir bool) (*fileUnit, *Error) {
 	if !stmt.HasArg || !validIdentifier(stmt.Arg) {
 		return nil, parseErr(origin, int(stmt.Line), int(stmt.Col), "invalid %s name %q", stmt.Keyword, stmt.Arg)
 	}
-	sum := sha256.Sum256(b)
+	if sha == "" {
+		sum := sha256.Sum256(b)
+		sha = hex.EncodeToString(sum[:])
+	}
 	u := &fileUnit{
 		origin:  origin,
 		src:     src,
@@ -64,7 +71,7 @@ func parseUnitBytes(origin string, b []byte, fromDir bool) (*fileUnit, *Error) {
 		kind:    stmt.Keyword,
 		name:    stmt.Arg,
 		fromDir: fromDir,
-		sha256:  hex.EncodeToString(sum[:]),
+		sha256:  sha,
 	}
 	for _, r := range stmt.children("revision") {
 		if r.HasArg && r.Arg > u.revision {
@@ -139,6 +146,9 @@ func loadEmbeddedUnits(skip map[string]struct{}) ([]*fileUnit, *Error) {
 }
 
 func loadDirUnits(dirs []string) ([]*fileUnit, *Error) {
+	if paths, pathDirs, ok := prefetchPathsFor(dirs); ok {
+		return loadPrefetchedDirUnits(paths, pathDirs)
+	}
 	var units []*fileUnit
 	seen := map[string]bool{}
 	for _, dir := range dirs {
@@ -181,6 +191,35 @@ func loadDirUnits(dirs []string) ([]*fileUnit, *Error) {
 			}
 			return nil, parseErr(dir, 0, 0, "%v", walkErr)
 		}
+	}
+	return units, nil
+}
+
+// loadPrefetchedDirUnits consumes entries prepared by BeginModelPrefetch in
+// parallel with parsing the files the prelude left on the main loader.
+func loadPrefetchedDirUnits(paths, pathDirs []string) ([]*fileUnit, *Error) {
+	units := make([]*fileUnit, 0, len(paths))
+	for i, abs := range paths {
+		if e := prefetchLookup(abs); e != nil {
+			<-e.ready
+			if e.err != nil {
+				if ye, ok := e.err.(*Error); ok {
+					return nil, ye
+				}
+				return nil, parseErr(pathDirs[i], 0, 0, "%v", e.err)
+			}
+			units = append(units, e.unit)
+			continue
+		}
+		b, rerr := os.ReadFile(abs)
+		if rerr != nil {
+			return nil, parseErr(pathDirs[i], 0, 0, "%v", rerr)
+		}
+		u, perr := parseUnitBytes(abs, b, true)
+		if perr != nil {
+			return nil, perr
+		}
+		units = append(units, u)
 	}
 	return units, nil
 }

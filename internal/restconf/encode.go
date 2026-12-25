@@ -15,10 +15,24 @@ func (s *Server) writeResponseTooBig(w http.ResponseWriter, enc model.Encoding) 
 		http.StatusInternalServerError, "")
 }
 
+type cachedDocumentCodec interface {
+	CachedNodeDocument(node *model.Node, enc model.Encoding, opts api.EncodeOptions) ([]byte, bool)
+}
+
 func (s *Server) writeEncodedNode(w http.ResponseWriter, enc model.Encoding, node *model.Node, opts api.EncodeOptions) {
 	if node == nil {
 		s.writeError(w, enc, model.NewError(model.ErrorTypeApplication, model.TagOperationFailed, "empty response node"), 0, "")
 		return
+	}
+	if cd, ok := s.svc.Codec.(cachedDocumentCodec); ok {
+		if data, hit := cd.CachedNodeDocument(node, enc, opts); hit {
+			if len(data) > DefaultMaxResponseBytes {
+				s.writeResponseTooBig(w, enc)
+				return
+			}
+			writeBytes(w, mediaType(enc), http.StatusOK, data)
+			return
+		}
 	}
 	lb := acquireLimitBuffer(DefaultMaxResponseBytes)
 	defer releaseLimitBuffer(lb)

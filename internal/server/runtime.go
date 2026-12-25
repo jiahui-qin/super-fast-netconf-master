@@ -135,15 +135,18 @@ type startupPrelude struct {
 	err     error
 }
 
-// runStartupPrelude performs startup work that is independent of the schema
-// while the models are being loaded: warming the net stack's first-listener
-// initialization and preparing the SSH host key (including ephemeral Ed25519
-// key generation). Both are otherwise paid sequentially on the startup
-// critical path.
-func runStartupPrelude(cfg Config) <-chan startupPrelude {
+// runStartupPrelude runs the background prelude while models are loaded: it
+// parses the suffix assigned to ModelPrefetch, warms net initialization
+// without the Go MPTCP probe, and prepares the SSH host key (including
+// ephemeral Ed25519 key generation), keeping all of it off the critical path.
+func runStartupPrelude(cfg Config, pf *yang.ModelPrefetch) <-chan startupPrelude {
 	ch := make(chan startupPrelude, 1)
 	go func() {
-		if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+		pf.Run()
+		// Warm net package/poller initialization once, without MPTCP probing.
+		lc := net.ListenConfig{}
+		lc.SetMultipathTCP(false)
+		if ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0"); err == nil {
 			_ = ln.Close()
 		}
 		hk, err := loadHostKey(cfg.HostKeyPath)
@@ -160,7 +163,8 @@ func New(cfg Config) (*Runtime, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	prelude := runStartupPrelude(cfg)
+	pf := yang.BeginModelPrefetch(cfg.Models)
+	prelude := runStartupPrelude(cfg, pf)
 	schema, err := loadSchema(cfg.Models)
 	if err != nil {
 		<-prelude

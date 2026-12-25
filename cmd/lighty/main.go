@@ -140,14 +140,16 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		cfg.Models = []string{models}
 	}
 
-	ctx, stop := notifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	ctrl, err := startController(ctx, cfg)
+	// Start the node first so signal.Notify's cold-path initialization is off
+	// the listener-binding critical path; signals are still installed before
+	// READY is published.
+	ctrl, err := startController(context.Background(), cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "lighty serve: %v\n", err)
 		return 1
 	}
+	ctx, stop := notifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	// Contract: this exact line is the readiness signal consumed by scripts
 	// and benchmarks. stdout must contain nothing else.
