@@ -28,6 +28,7 @@ type lexer struct {
 	pos    int
 	line   int
 	col    int
+	buf    []byte // reusable output buffer for escaped/multi-line quoted strings
 }
 
 func newLexer(origin, src string) *lexer {
@@ -160,34 +161,37 @@ func (l *lexer) readQuoted(quote byte, openLine, openCol int) (string, *Error) {
 		}
 	}
 	l.advanceByte() // opening quote
-	var b strings.Builder
+	b := l.buf[:0]
 	for {
 		if l.pos >= len(l.src) {
+			l.buf = b
 			return "", parseErr(l.origin, openLine, openCol, "unterminated %s-quoted string", quoteName(quote))
 		}
 		c := l.src[l.pos]
 		if c == quote {
 			l.advanceByte()
-			return b.String(), nil
+			l.buf = b[:0]
+			return string(b), nil
 		}
 		if quote == '"' && c == '\\' {
 			l.advanceByte()
 			if l.pos >= len(l.src) {
+				l.buf = b
 				return "", parseErr(l.origin, l.line, l.col, "unterminated escape sequence in string")
 			}
 			e := l.src[l.pos]
 			switch e {
 			case 'n':
-				b.WriteByte('\n')
+				b = append(b, '\n')
 				l.advanceByte()
 			case 't':
-				b.WriteByte('\t')
+				b = append(b, '\t')
 				l.advanceByte()
 			case '"':
-				b.WriteByte('"')
+				b = append(b, '"')
 				l.advanceByte()
 			case '\\':
-				b.WriteByte('\\')
+				b = append(b, '\\')
 				l.advanceByte()
 			case '\n':
 				// Backslash line continuation removes the break and all
@@ -206,7 +210,7 @@ func (l *lexer) readQuoted(quote byte, openLine, openCol int) (string, *Error) {
 				}
 			default:
 				// Be lenient: treat unknown escapes as the escaped character.
-				b.WriteByte(e)
+				b = append(b, e)
 				l.advanceByte()
 			}
 			continue
@@ -216,7 +220,7 @@ func (l *lexer) readQuoted(quote byte, openLine, openCol int) (string, *Error) {
 				l.advanceByte()
 			}
 			l.advanceByte()
-			b.WriteByte('\n')
+			b = append(b, '\n')
 			// Strip leading whitespace up to (and including) the column of
 			// the opening quote.
 			col := 1
@@ -230,7 +234,7 @@ func (l *lexer) readQuoted(quote byte, openLine, openCol int) (string, *Error) {
 			}
 			continue
 		}
-		b.WriteByte(c)
+		b = append(b, c)
 		l.advanceByte()
 	}
 }
@@ -278,8 +282,9 @@ func validIdentifier(s string) bool {
 }
 
 type parser struct {
-	l   *lexer
-	tok token
+	l     *lexer
+	tok   token
+	arena []Stmt // statement storage for one source file; never reallocated
 }
 
 func (p *parser) advance() *Error {
@@ -297,7 +302,15 @@ func parseSource(origin, src string) (*Stmt, *Error) {
 	if strings.HasPrefix(src, "\xef\xbb\xbf") {
 		src = src[3:]
 	}
-	p := &parser{l: newLexer(origin, src)}
+	// Upper-bound the statement count (every statement is terminated by ';'
+	// or '{') so Stmt values can be stored in one arena allocation.
+	est := 0
+	for i := 0; i < len(src); i++ {
+		if src[i] == ';' || src[i] == '{' {
+			est++
+		}
+	}
+	p := &parser{l: newLexer(origin, src), arena: make([]Stmt, 0, est)}
 	if err := p.advance(); err != nil {
 		return nil, err
 	}
@@ -336,7 +349,13 @@ func (p *parser) parseStmt() (*Stmt, *Error) {
 	if !validKeyword(p.tok.text) {
 		return nil, parseErr(p.l.origin, p.tok.line, p.tok.col, "invalid statement keyword %q", p.tok.text)
 	}
-	st := &Stmt{Keyword: p.tok.text, Line: p.tok.line, Col: p.tok.col}
+	var st *Stmt
+	if len(p.arena) < cap(p.arena) {
+		p.arena = append(p.arena, Stmt{Keyword: p.tok.text, Line: p.tok.line, Col: p.tok.col})
+		st = &p.arena[len(p.arena)-1]
+	} else {
+		st = &Stmt{Keyword: p.tok.text, Line: p.tok.line, Col: p.tok.col}
+	}
 	if err := p.advance(); err != nil {
 		return nil, err
 	}

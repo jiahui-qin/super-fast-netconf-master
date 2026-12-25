@@ -58,17 +58,18 @@ func appendJSONString(dst []byte, s string) []byte {
 
 // appendJSONMemberName appends the RFC 7951 member name for q (module-qualified
 // at the document top level or when the module differs from the parent) as a
-// quoted JSON string without building an intermediate Go string.
+// quoted JSON string without building an intermediate Go string. QName parts
+// are YANG identifiers (NCName) and therefore need no JSON-escaping.
 func appendJSONMemberName(dst []byte, q model.QName, parentModule string, topLevel bool) []byte {
 	dst = append(dst, '"')
 	if topLevel || q.Module == "" || q.Module != parentModule {
 		if q.Module != "" {
-			dst = appendJSONEscaped(dst, q.Module)
+			dst = append(dst, q.Module...)
 			dst = append(dst, ':')
 		}
-		dst = appendJSONEscaped(dst, q.Name)
+		dst = append(dst, q.Name...)
 	} else {
-		dst = appendJSONEscaped(dst, q.Name)
+		dst = append(dst, q.Name...)
 	}
 	return append(dst, '"')
 }

@@ -176,6 +176,13 @@ func equalStringBytes(b []byte, s string) bool {
 // rejects DTD directives (no XXE), multiple roots, non-whitespace text outside
 // the root and unbound namespace prefixes (including on attributes).
 func parseXML(data []byte) (*xmlNode, error) {
+	if root, ok := parseXMLFast(data); ok {
+		return root, nil
+	}
+	return parseXMLSlow(data)
+}
+
+func parseXMLSlow(data []byte) (*xmlNode, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = true
 

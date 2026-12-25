@@ -572,13 +572,33 @@ func (c *compiler) resolveLeafRefs() *Error {
 	return nil
 }
 
-func (c *compiler) normalizeDefaults() *Error {
-	singleNodes := make([]*model.SchemaNode, 0, len(c.singleDefault))
-	for node := range c.singleDefault {
-		singleNodes = append(singleNodes, node)
+type nodePath struct {
+	node *model.SchemaNode
+	path string
+}
+
+func sortNodesByPath(nodes map[*model.SchemaNode]*defaultTask) []nodePath {
+	out := make([]nodePath, 0, len(nodes))
+	for node := range nodes {
+		out = append(out, nodePath{node: node, path: schemaPath(node)})
 	}
-	sort.Slice(singleNodes, func(i, j int) bool { return schemaPath(singleNodes[i]) < schemaPath(singleNodes[j]) })
-	for _, node := range singleNodes {
+	sort.Slice(out, func(i, j int) bool { return out[i].path < out[j].path })
+	return out
+}
+
+func sortNodesByPathTasks(nodes map[*model.SchemaNode][]*defaultTask) []nodePath {
+	out := make([]nodePath, 0, len(nodes))
+	for node := range nodes {
+		out = append(out, nodePath{node: node, path: schemaPath(node)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].path < out[j].path })
+	return out
+}
+
+func (c *compiler) normalizeDefaults() *Error {
+	singleNodes := sortNodesByPath(c.singleDefault)
+	for _, np := range singleNodes {
+		node := np.node
 		task := c.singleDefault[node]
 		if node.Mandatory {
 			if task.explicit {
@@ -595,12 +615,9 @@ func (c *compiler) normalizeDefaults() *Error {
 		node.Default = canon
 		node.HasDefault = true
 	}
-	listNodes := make([]*model.SchemaNode, 0, len(c.listDefaults))
-	for node := range c.listDefaults {
-		listNodes = append(listNodes, node)
-	}
-	sort.Slice(listNodes, func(i, j int) bool { return schemaPath(listNodes[i]) < schemaPath(listNodes[j]) })
-	for _, node := range listNodes {
+	listNodes := sortNodesByPathTasks(c.listDefaults)
+	for _, np := range listNodes {
+		node := np.node
 		tasks := c.listDefaults[node]
 		if len(tasks) == 0 {
 			continue
@@ -678,31 +695,32 @@ func (c *compiler) walkAll(fn func(*model.SchemaNode) *Error) *Error {
 	return nil
 }
 
+var emptyStmt Stmt
+
 func (c *compiler) validateSemantics() *Error {
 	return c.walkAll(func(n *model.SchemaNode) *Error {
-		path := schemaPath(n)
 		st := c.nodeStmt[n]
 		if st == nil {
-			st = &Stmt{}
+			st = &emptyStmt
 		}
 		switch n.Kind {
 		case model.SchemaLeaf:
 			if n.Mandatory && n.HasDefault {
-				return stmtErr(st, path, "mandatory leaf cannot have a default value")
+				return stmtErr(st, schemaPath(n), "mandatory leaf cannot have a default value")
 			}
 		case model.SchemaLeafList:
 			if n.MinElements > 0 && len(n.Defaults) > 0 {
-				return stmtErr(st, path, "leaf-list default cannot be combined with min-elements > 0")
+				return stmtErr(st, schemaPath(n), "leaf-list default cannot be combined with min-elements > 0")
 			}
 			if n.MaxElements > 0 && n.MinElements > n.MaxElements {
-				return stmtErr(st, path, "min-elements %d exceeds max-elements %d", n.MinElements, n.MaxElements)
+				return stmtErr(st, schemaPath(n), "min-elements %d exceeds max-elements %d", n.MinElements, n.MaxElements)
 			}
 		case model.SchemaList:
 			if n.MaxElements > 0 && n.MinElements > n.MaxElements {
-				return stmtErr(st, path, "min-elements %d exceeds max-elements %d", n.MinElements, n.MaxElements)
+				return stmtErr(st, schemaPath(n), "min-elements %d exceeds max-elements %d", n.MinElements, n.MaxElements)
 			}
 			if n.Config && len(n.Keys) == 0 {
-				return stmtErr(st, path, "list %s is config true and requires a key statement", n.QName)
+				return stmtErr(st, schemaPath(n), "list %s is config true and requires a key statement", n.QName)
 			}
 			direct := map[model.QName]*model.SchemaNode{}
 			for _, ch := range directDataChildren(n) {
@@ -711,13 +729,13 @@ func (c *compiler) validateSemantics() *Error {
 			for _, k := range n.Keys {
 				kl := direct[k]
 				if kl == nil {
-					return stmtErr(st, path, "key leaf %s not found in list %s", k, n.QName)
+					return stmtErr(st, schemaPath(n), "key leaf %s not found in list %s", k, n.QName)
 				}
 				if kl.Kind != model.SchemaLeaf {
-					return stmtErr(st, path, "key %s refers to a %s, not a leaf", k, kl.Kind)
+					return stmtErr(st, schemaPath(n), "key %s refers to a %s, not a leaf", k, kl.Kind)
 				}
 				if n.Config && !kl.Config {
-					return stmtErr(st, path, "key leaf %s must be config true", k)
+					return stmtErr(st, schemaPath(n), "key leaf %s must be config true", k)
 				}
 			}
 			for _, tuple := range n.Unique {
@@ -726,16 +744,16 @@ func (c *compiler) validateSemantics() *Error {
 					if ul == nil {
 						// MVP unique tuples reference direct leaf children.
 						if f := n.Child(u); f == nil || f.Kind != model.SchemaLeaf {
-							return stmtErr(st, path, "unique leaf %s not found in list %s", u, n.QName)
+							return stmtErr(st, schemaPath(n), "unique leaf %s not found in list %s", u, n.QName)
 						}
 					} else if ul.Kind != model.SchemaLeaf {
-						return stmtErr(st, path, "unique %s refers to a %s, not a leaf", u, ul.Kind)
+						return stmtErr(st, schemaPath(n), "unique %s refers to a %s, not a leaf", u, ul.Kind)
 					}
 				}
 			}
 		case model.SchemaChoice:
 			if n.Mandatory && n.DefaultCase != "" {
-				return stmtErr(st, path, "mandatory choice cannot have a default case")
+				return stmtErr(st, schemaPath(n), "mandatory choice cannot have a default case")
 			}
 			if n.DefaultCase != "" {
 				found := false
@@ -746,7 +764,7 @@ func (c *compiler) validateSemantics() *Error {
 					}
 				}
 				if !found {
-					return stmtErr(st, path, "default case %q not found in choice %s", n.DefaultCase, n.QName)
+					return stmtErr(st, schemaPath(n), "default case %q not found in choice %s", n.DefaultCase, n.QName)
 				}
 			}
 		}

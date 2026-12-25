@@ -569,8 +569,12 @@ func (c *compiler) buildModules(active map[string]*fileUnit, subsFor map[*fileUn
 		for _, inc := range u.stmt.children("include") {
 			mod.Includes = append(mod.Includes, inc.Arg)
 		}
-		sum := sha256.Sum256([]byte(u.src))
-		mod.SHA256 = hex.EncodeToString(sum[:])
+		sha := u.sha256
+		if sha == "" {
+			sum := sha256.Sum256([]byte(u.src))
+			sha = hex.EncodeToString(sum[:])
+		}
+		mod.SHA256 = sha
 		ctx.model = mod
 		c.schema.Modules = append(c.schema.Modules, mod)
 		c.schema.ModuleIndex[name] = mod
@@ -890,9 +894,9 @@ func (c *compiler) buildDataNode(parent *model.SchemaNode, sc *scope, st *Stmt, 
 	return node, err
 }
 
-func validateNodeName(st *Stmt, pathParent string) (string, *Error) {
+func validateNodeName(st *Stmt, parent *model.SchemaNode) (string, *Error) {
 	if !st.HasArg || !validIdentifier(st.Arg) {
-		return "", stmtErr(st, pathParent, "invalid %s name %q", st.Keyword, st.Arg)
+		return "", stmtErr(st, schemaPath(parent), "invalid %s name %q", st.Keyword, st.Arg)
 	}
 	return st.Arg, nil
 }
@@ -989,7 +993,7 @@ func (c *compiler) compileBody(parent *model.SchemaNode, parentScope *scope, stm
 }
 
 func (c *compiler) buildContainer(parent *model.SchemaNode, sc *scope, st *Stmt, inheritedConfig bool) (*model.SchemaNode, *Error) {
-	name, err := validateNodeName(st, schemaPath(parent))
+	name, err := validateNodeName(st, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -1041,7 +1045,7 @@ func (c *compiler) buildContainer(parent *model.SchemaNode, sc *scope, st *Stmt,
 }
 
 func (c *compiler) buildList(parent *model.SchemaNode, sc *scope, st *Stmt, inheritedConfig bool) (*model.SchemaNode, *Error) {
-	name, err := validateNodeName(st, schemaPath(parent))
+	name, err := validateNodeName(st, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -1249,7 +1253,7 @@ func directDataChildren(parent *model.SchemaNode) []*model.SchemaNode {
 }
 
 func (c *compiler) buildLeaf(parent *model.SchemaNode, sc *scope, st *Stmt, inheritedConfig bool) (*model.SchemaNode, *Error) {
-	name, err := validateNodeName(st, schemaPath(parent))
+	name, err := validateNodeName(st, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -1343,7 +1347,7 @@ func (c *compiler) buildLeaf(parent *model.SchemaNode, sc *scope, st *Stmt, inhe
 }
 
 func (c *compiler) buildLeafList(parent *model.SchemaNode, sc *scope, st *Stmt, inheritedConfig bool) (*model.SchemaNode, *Error) {
-	name, err := validateNodeName(st, schemaPath(parent))
+	name, err := validateNodeName(st, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -1467,7 +1471,7 @@ func (c *compiler) registerLeafRefs(node *model.SchemaNode) {
 }
 
 func (c *compiler) buildAny(parent *model.SchemaNode, sc *scope, st *Stmt, inheritedConfig bool) (*model.SchemaNode, *Error) {
-	name, err := validateNodeName(st, schemaPath(parent))
+	name, err := validateNodeName(st, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -1526,7 +1530,7 @@ func implicitCase(choice *model.SchemaNode, node *model.SchemaNode) *model.Schem
 }
 
 func (c *compiler) buildChoice(parent *model.SchemaNode, sc *scope, st *Stmt, inheritedConfig bool) (*model.SchemaNode, *Error) {
-	name, err := validateNodeName(st, schemaPath(parent))
+	name, err := validateNodeName(st, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -1717,7 +1721,7 @@ func (c *compiler) compileChoiceChildren(node *model.SchemaNode, sc *scope, stmt
 }
 
 func (c *compiler) buildRPC(parent *model.SchemaNode, sc *scope, st *Stmt) (*model.SchemaNode, *Error) {
-	name, err := validateNodeName(st, schemaPath(parent))
+	name, err := validateNodeName(st, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -1810,7 +1814,7 @@ func (c *compiler) buildRPC(parent *model.SchemaNode, sc *scope, st *Stmt) (*mod
 }
 
 func (c *compiler) buildNotification(parent *model.SchemaNode, sc *scope, st *Stmt, top bool) (*model.SchemaNode, *Error) {
-	name, err := validateNodeName(st, schemaPath(parent))
+	name, err := validateNodeName(st, parent)
 	if err != nil {
 		return nil, err
 	}

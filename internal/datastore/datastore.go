@@ -45,10 +45,12 @@ type Store struct {
 // publishes model.EventDataChange after committed writes. Change events are
 // also delivered to subscriptions created with Subscribe/SubscribePath.
 func New(schema *model.Schema, events api.Notifier) *Store {
+	empty := model.NewTree()
+	empty.Root.MarkImmutable()
 	s := &Store{
 		schema: schema,
 		events: events,
-		empty:  model.NewTree(),
+		empty:  empty,
 		locks:  make(map[model.Datastore]model.SessionID),
 		idx:    newSchemaIndex(schema),
 		subs:   make(map[*changeSubscription]struct{}),
@@ -117,6 +119,7 @@ func (s *Store) Edit(ctx context.Context, session model.SessionID, ds model.Data
 		return nil
 	}
 	newTree := &model.Tree{Root: tx.root}
+	tx.root.MarkImmutable()
 	ptr.Store(newTree)
 	s.writeMu.Unlock()
 	s.publishChanges(ds, old, newTree)
@@ -143,6 +146,7 @@ func (s *Store) Replace(ctx context.Context, session model.SessionID, ds model.D
 		s.writeMu.Unlock()
 		return verr
 	}
+	copied.MarkImmutable()
 	old := ptr.Load()
 	newTree := &model.Tree{Root: copied}
 	ptr.Store(newTree)

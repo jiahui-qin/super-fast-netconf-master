@@ -105,7 +105,7 @@ func (r *Registry) Load(dirs ...string) error {
 	if len(dirUnits) > 0 {
 		skip = make(map[string]struct{}, len(dirUnits))
 		for _, u := range dirUnits {
-			skip[u.src] = struct{}{}
+			skip[unitKey(u.kind, u.name, u.revision)] = struct{}{}
 		}
 	}
 	units, err := loadEmbeddedUnits(skip)

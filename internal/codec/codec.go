@@ -30,20 +30,12 @@ type Codec struct {
 // childOrder is the flattened, declaration-ordered list of direct data
 // children of a schema node (looking through choice/case). It lets encoders
 // visit a compiled tree's children in schema order without hashing QNames or
-// re-walking the schema on every node. index is nil for small child sets and
-// linear search is cheaper than a map lookup.
+// re-walking the schema on every node.
 type childOrder struct {
 	children []*model.SchemaNode
-	index    map[*model.SchemaNode]int
 }
 
 func (co *childOrder) indexOf(d *model.SchemaNode) int {
-	if co.index != nil {
-		if i, ok := co.index[d]; ok {
-			return i
-		}
-		return -1
-	}
 	for i, sd := range co.children {
 		if sd == d {
 			return i
@@ -89,14 +81,7 @@ func buildChildOrder(def *model.SchemaNode) *childOrder {
 	if !walk(def.Children) || len(list) == 0 {
 		return nil
 	}
-	co := &childOrder{children: list}
-	if len(list) > 32 {
-		co.index = make(map[*model.SchemaNode]int, len(list))
-		for i, sd := range list {
-			co.index[sd] = i
-		}
-	}
-	return co
+	return &childOrder{children: list}
 }
 
 // New returns a Codec bound to schema.

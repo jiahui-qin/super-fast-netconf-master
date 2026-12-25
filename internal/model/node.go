@@ -1,5 +1,7 @@
 package model
 
+import "sync/atomic"
+
 // NodeKind classifies a data-tree node.
 type NodeKind uint8
 
@@ -118,6 +120,60 @@ type Node struct {
 	Entries   []*Node
 	Raw       []byte
 	RawFormat Encoding
+
+	immutable bool
+	ordered   atomic.Pointer[orderedKids]
+}
+
+// orderedKids caches the children of an immutable node in a particular
+// schema parent's declaration order.
+type orderedKids struct {
+	def   *SchemaNode
+	nodes []*Node
+}
+
+// MarkImmutable marks n and its descendants as immutable. Published datastore
+// snapshots are immutable by contract; codecs may then cache derived per-node
+// layout such as ordered children. Mutable caller-built trees must not be
+// marked.
+func (n *Node) MarkImmutable() {
+	if n == nil || n.immutable {
+		return
+	}
+	n.immutable = true
+	for _, ch := range n.Children {
+		ch.MarkImmutable()
+	}
+	for _, e := range n.Entries {
+		e.MarkImmutable()
+	}
+}
+
+// Immutable reports whether the node was marked immutable.
+func (n *Node) Immutable() bool { return n != nil && n.immutable }
+
+// CachedChildOrder returns the cached schema-ordered children for def, or nil.
+func (n *Node) CachedChildOrder(def *SchemaNode) []*Node {
+	if n == nil || !n.immutable {
+		return nil
+	}
+	if e := n.ordered.Load(); e != nil && e.def == def {
+		return e.nodes
+	}
+	return nil
+}
+
+// StoreChildOrder caches kids as the schema-ordered children for def and
+// returns the winning cached slice.
+func (n *Node) StoreChildOrder(def *SchemaNode, kids []*Node) []*Node {
+	e := &orderedKids{def: def, nodes: kids}
+	if n.ordered.CompareAndSwap(nil, e) {
+		return kids
+	}
+	if cur := n.ordered.Load(); cur != nil && cur.def == def {
+		return cur.nodes
+	}
+	return kids
 }
 
 // ValueOp returns the effective operation for Values[i]: ValueOps[i] when

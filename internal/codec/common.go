@@ -161,9 +161,17 @@ type childPair struct {
 // any child that cannot be proven to be a direct schema child (nil Def,
 // mismatched QName, extra child, or large fan-out), in which case the general
 // fallback path handles the node.
-func fastForEachChild(node *model.Node, co *childOrder, fn func(childDef *model.SchemaNode, child *model.Node) bool) bool {
+func fastForEachChild(node *model.Node, def *model.SchemaNode, co *childOrder, fn func(childDef *model.SchemaNode, child *model.Node) bool) bool {
 	n := len(node.Children)
 	if n == 0 {
+		return true
+	}
+	if kids := node.CachedChildOrder(def); kids != nil {
+		for _, ch := range kids {
+			if !fn(ch.Def, ch) {
+				return true
+			}
+		}
 		return true
 	}
 	if n > 8 {
@@ -195,6 +203,19 @@ func fastForEachChild(node *model.Node, co *childOrder, fn func(childDef *model.
 		}
 		pairs[j+1] = p
 	}
+	if node.Immutable() {
+		kids := make([]*model.Node, m)
+		for i := 0; i < m; i++ {
+			kids[i] = pairs[i].ch
+		}
+		kids = node.StoreChildOrder(def, kids)
+		for _, ch := range kids {
+			if !fn(ch.Def, ch) {
+				return true
+			}
+		}
+		return true
+	}
 	for i := 0; i < m; i++ {
 		if !fn(co.children[pairs[i].order], pairs[i].ch) {
 			return true
@@ -212,7 +233,7 @@ func forEachChild(node *model.Node, def *model.SchemaNode, co *childOrder, fn fu
 		return
 	}
 	if def != nil {
-		if co != nil && fastForEachChild(node, co, fn) {
+		if co != nil && fastForEachChild(node, def, co, fn) {
 			return
 		}
 		seen := 0
@@ -311,11 +332,64 @@ func forEachChild(node *model.Node, def *model.SchemaNode, co *childOrder, fn fu
 	}
 }
 
+// visibleConfigNode is nodeVisible for ContentConfig without the generic
+// filter dispatch.
+func visibleConfigNode(n *model.Node) bool {
+	if n == nil {
+		return false
+	}
+	d := n.Def
+	if d == nil {
+		return true
+	}
+	switch d.Kind {
+	case model.SchemaInput, model.SchemaOutput, model.SchemaNotification,
+		model.SchemaRPC, model.SchemaAction:
+		return true
+	}
+	return d.Config
+}
+
 // nodeHasVisibleChildren reports whether encoding n in XML would emit any
 // child element. Only existence matters here, so children are inspected
 // directly without ordering or QName lookups.
 func nodeHasVisibleChildren(n *model.Node, filter model.ContentFilter) bool {
 	if n == nil {
+		return false
+	}
+	if filter == model.ContentAll {
+		for _, ch := range n.Children {
+			if ch == nil {
+				continue
+			}
+			if ch.Kind != model.NodeList {
+				return true
+			}
+			for _, e := range ch.Entries {
+				if e != nil {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if filter == model.ContentConfig {
+		for _, ch := range n.Children {
+			if ch == nil {
+				continue
+			}
+			if ch.Kind == model.NodeList {
+				for _, e := range ch.Entries {
+					if e != nil && visibleConfigNode(e) {
+						return true
+					}
+				}
+				continue
+			}
+			if visibleConfigNode(ch) {
+				return true
+			}
+		}
 		return false
 	}
 	for _, ch := range n.Children {

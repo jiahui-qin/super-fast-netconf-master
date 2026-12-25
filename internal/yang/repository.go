@@ -1,6 +1,8 @@
 package yang
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"os"
@@ -21,6 +23,7 @@ type fileUnit struct {
 	name     string
 	revision string // latest revision statement, "" if none
 	fromDir  bool
+	sha256   string // hex digest of src, computed from raw file bytes
 }
 
 func unitErr(u *fileUnit, s *Stmt, format string, args ...any) *Error {
@@ -32,6 +35,11 @@ func unitErr(u *fileUnit, s *Stmt, format string, args ...any) *Error {
 }
 
 func parseUnit(origin, src string, fromDir bool) (*fileUnit, *Error) {
+	return parseUnitBytes(origin, []byte(src), fromDir)
+}
+
+func parseUnitBytes(origin string, b []byte, fromDir bool) (*fileUnit, *Error) {
+	src := string(b)
 	stmt, err := parseSource(origin, src)
 	if err != nil {
 		return nil, err
@@ -42,6 +50,7 @@ func parseUnit(origin, src string, fromDir bool) (*fileUnit, *Error) {
 	if !stmt.HasArg || !validIdentifier(stmt.Arg) {
 		return nil, parseErr(origin, stmt.Line, stmt.Col, "invalid %s name %q", stmt.Keyword, stmt.Arg)
 	}
+	sum := sha256.Sum256(b)
 	u := &fileUnit{
 		origin:  origin,
 		src:     src,
@@ -49,6 +58,7 @@ func parseUnit(origin, src string, fromDir bool) (*fileUnit, *Error) {
 		kind:    stmt.Keyword,
 		name:    stmt.Arg,
 		fromDir: fromDir,
+		sha256:  hex.EncodeToString(sum[:]),
 	}
 	for _, r := range stmt.children("revision") {
 		if r.HasArg && r.Arg > u.revision {
@@ -57,6 +67,25 @@ func parseUnit(origin, src string, fromDir bool) (*fileUnit, *Error) {
 	}
 	setUnit(stmt, u)
 	return u, nil
+}
+
+func unitKey(kind, name, revision string) string {
+	return kind + "\x00" + name + "\x00" + revision
+}
+
+// embeddedFileKey derives the (kind, name, revision) key of an embedded module
+// file. Embedded files are named <name>@<revision>.yang and are modules.
+func embeddedFileKey(p string) (string, bool) {
+	base := filepath.Base(p)
+	if !strings.HasSuffix(base, ".yang") {
+		return "", false
+	}
+	stem := strings.TrimSuffix(base, ".yang")
+	i := strings.LastIndexByte(stem, '@')
+	if i <= 0 || i == len(stem)-1 {
+		return "", false
+	}
+	return unitKey("module", stem[:i], stem[i+1:]), true
 }
 
 func loadEmbeddedUnits(skip map[string]struct{}) ([]*fileUnit, *Error) {
@@ -73,18 +102,21 @@ func loadEmbeddedUnits(skip map[string]struct{}) ([]*fileUnit, *Error) {
 			if d.IsDir() || !strings.HasSuffix(p, ".yang") {
 				return nil
 			}
+			if len(skip) > 0 {
+				// A directory unit with the same (kind, name, revision)
+				// overrides this embedded unit in candidate selection, so the
+				// embedded file need not be read or parsed at all.
+				if k, ok := embeddedFileKey(p); ok {
+					if _, dup := skip[k]; dup {
+						return nil
+					}
+				}
+			}
 			b, rerr := fs.ReadFile(models.Builtin, p)
 			if rerr != nil {
 				return rerr
 			}
-			if skip != nil {
-				// A directory file with identical source overrides this
-				// embedded unit; the directory copy is already parsed.
-				if _, ok := skip[string(b)]; ok {
-					return nil
-				}
-			}
-			u, perr := parseUnit("embedded:"+p, string(b), false)
+			u, perr := parseUnitBytes("embedded:"+p, b, false)
 			if perr != nil {
 				return perr
 			}
@@ -131,7 +163,7 @@ func loadDirUnits(dirs []string) ([]*fileUnit, *Error) {
 			if rerr != nil {
 				return rerr
 			}
-			u, perr := parseUnit(abs, string(b), true)
+			u, perr := parseUnitBytes(abs, b, true)
 			if perr != nil {
 				return perr
 			}
