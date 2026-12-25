@@ -25,6 +25,18 @@ type Codec struct {
 	modByName map[string]*model.Module
 	modByNS   map[string]*model.Module
 	kids      map[*model.SchemaNode]*childOrder
+	kidsOnce  sync.Once
+}
+
+// childOrderFor returns the precomputed ordered data children for def,
+// building the schema-wide index on first use so startup does not pay for it
+// when the codec is constructed but never encodes.
+func (c *Codec) childOrderFor(def *model.SchemaNode) *childOrder {
+	if c == nil || def == nil {
+		return nil
+	}
+	c.kidsOnce.Do(c.buildChildOrders)
+	return c.kids[def]
 }
 
 // childOrder is the flattened, declaration-ordered list of direct data
@@ -45,7 +57,7 @@ func (co *childOrder) indexOf(d *model.SchemaNode) int {
 }
 
 func buildChildOrder(def *model.SchemaNode) *childOrder {
-	if def == nil {
+	if def == nil || len(def.Children) == 0 {
 		return nil
 	}
 	var list []*model.SchemaNode
@@ -123,7 +135,6 @@ func New(schema *model.Schema) *Codec {
 			}
 		}
 	}
-	c.buildChildOrders()
 	return c
 }
 

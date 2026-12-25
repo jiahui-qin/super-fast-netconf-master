@@ -121,8 +121,23 @@ type Node struct {
 	Raw       []byte
 	RawFormat Encoding
 
-	immutable bool
-	ordered   atomic.Pointer[orderedKids]
+	immutable  bool
+	ordered    atomic.Pointer[orderedKids]
+	jsonScalar atomic.Pointer[scalarCache]
+	xmlText    atomic.Pointer[scalarCache]
+	scoped     atomic.Pointer[ScopePrefixCache]
+}
+
+type scalarCache struct {
+	data []byte
+}
+
+// ScopePrefixCache holds precomputed XML identityref prefix declarations for
+// an immutable subtree root.
+type ScopePrefixCache struct {
+	Mods     []string
+	Prefixes []string
+	RawDecls [][]byte
 }
 
 // orderedKids caches the children of an immutable node in a particular
@@ -161,6 +176,74 @@ func (n *Node) CachedChildOrder(def *SchemaNode) []*Node {
 		return e.nodes
 	}
 	return nil
+}
+
+// CachedJSONScalar returns the cached encoded JSON scalar for an immutable
+// leaf node, or nil.
+func (n *Node) CachedJSONScalar() []byte {
+	if n == nil || !n.immutable {
+		return nil
+	}
+	if e := n.jsonScalar.Load(); e != nil {
+		return e.data
+	}
+	return nil
+}
+
+// StoreJSONScalar caches data as the encoded JSON scalar for an immutable leaf
+// and returns the winning cached bytes.
+func (n *Node) StoreJSONScalar(data []byte) []byte {
+	e := &scalarCache{data: data}
+	if n.jsonScalar.CompareAndSwap(nil, e) {
+		return data
+	}
+	if cur := n.jsonScalar.Load(); cur != nil {
+		return cur.data
+	}
+	return data
+}
+
+// CachedXMLText returns cached XML-escaped leaf text, or nil.
+func (n *Node) CachedXMLText() []byte {
+	if n == nil || !n.immutable {
+		return nil
+	}
+	if e := n.xmlText.Load(); e != nil {
+		return e.data
+	}
+	return nil
+}
+
+// StoreXMLText caches data as escaped XML text and returns the winning bytes.
+func (n *Node) StoreXMLText(data []byte) []byte {
+	e := &scalarCache{data: data}
+	if n.xmlText.CompareAndSwap(nil, e) {
+		return data
+	}
+	if cur := n.xmlText.Load(); cur != nil {
+		return cur.data
+	}
+	return data
+}
+
+// CachedScopePrefixes returns cached scoped XML prefix declarations, or nil.
+func (n *Node) CachedScopePrefixes() *ScopePrefixCache {
+	if n == nil || !n.immutable {
+		return nil
+	}
+	return n.scoped.Load()
+}
+
+// StoreScopePrefixes caches scoped XML prefix declarations and returns the
+// winning cache entry.
+func (n *Node) StoreScopePrefixes(c *ScopePrefixCache) *ScopePrefixCache {
+	if n.scoped.CompareAndSwap(nil, c) {
+		return c
+	}
+	if cur := n.scoped.Load(); cur != nil {
+		return cur
+	}
+	return c
 }
 
 // StoreChildOrder caches kids as the schema-ordered children for def and

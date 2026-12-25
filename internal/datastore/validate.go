@@ -96,8 +96,8 @@ func (v *validator) validateTop() *model.Error {
 	}
 	v.chain = append(v.chain, root)
 	var stmts []*model.SchemaNode
-	if v.s.idx != nil {
-		stmts = v.s.idx.top
+	if ix := v.s.schemaIndex(); ix != nil {
+		stmts = ix.top
 	}
 	err := v.validateStatements(root.Children, stmts, nil)
 	if err == nil {

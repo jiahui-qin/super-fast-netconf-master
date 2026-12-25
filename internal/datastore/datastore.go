@@ -35,6 +35,7 @@ type Store struct {
 	locks   map[model.Datastore]model.SessionID
 
 	idx      *schemaIndex
+	idxOnce  sync.Once
 	leafrefs sync.Map // *model.Type -> leafrefCached
 
 	subMu sync.RWMutex
@@ -52,7 +53,6 @@ func New(schema *model.Schema, events api.Notifier) *Store {
 		events: events,
 		empty:  empty,
 		locks:  make(map[model.Datastore]model.SessionID),
-		idx:    newSchemaIndex(schema),
 		subs:   make(map[*changeSubscription]struct{}),
 	}
 	for i := range s.trees {

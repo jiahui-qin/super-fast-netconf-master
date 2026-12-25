@@ -130,6 +130,28 @@ type Runtime struct {
 	restconfAddr string
 }
 
+type startupPrelude struct {
+	hostKey ssh.Signer
+	err     error
+}
+
+// runStartupPrelude performs startup work that is independent of the schema
+// while the models are being loaded: warming the net stack's first-listener
+// initialization and preparing the SSH host key (including ephemeral Ed25519
+// key generation). Both are otherwise paid sequentially on the startup
+// critical path.
+func runStartupPrelude(cfg Config) <-chan startupPrelude {
+	ch := make(chan startupPrelude, 1)
+	go func() {
+		if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+			_ = ln.Close()
+		}
+		hk, err := loadHostKey(cfg.HostKeyPath)
+		ch <- startupPrelude{hostKey: hk, err: err}
+	}()
+	return ch
+}
+
 // New builds a Runtime from cfg. It validates cfg, loads the embedded models
 // plus cfg.Models, and constructs every component and protocol server, but
 // does not bind listeners until Start. Load/compile or configuration errors are
@@ -138,8 +160,10 @@ func New(cfg Config) (*Runtime, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
+	prelude := runStartupPrelude(cfg)
 	schema, err := loadSchema(cfg.Models)
 	if err != nil {
+		<-prelude
 		return nil, fmt.Errorf("server: load models: %w", err)
 	}
 
@@ -174,11 +198,12 @@ func New(cfg Config) (*Runtime, error) {
 		return nil, fmt.Errorf("server: component constructor returned nil")
 	}
 
-	hostKey, err := loadHostKey(cfg.HostKeyPath)
-	if err != nil {
+	pre := <-prelude
+	if pre.err != nil {
 		events.Close()
-		return nil, err
+		return nil, pre.err
 	}
+	hostKey := pre.hostKey
 
 	svc := api.Services{
 		Schema: schema,

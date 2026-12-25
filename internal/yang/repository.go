@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"lighty-go/models"
 )
@@ -39,7 +40,12 @@ func parseUnit(origin, src string, fromDir bool) (*fileUnit, *Error) {
 }
 
 func parseUnitBytes(origin string, b []byte, fromDir bool) (*fileUnit, *Error) {
-	src := string(b)
+	// The file bytes are freshly read and never mutated; transfer ownership to
+	// the immutable source string without copying 200+ KB of model text.
+	src := ""
+	if len(b) > 0 {
+		src = unsafe.String(unsafe.SliceData(b), len(b))
+	}
 	stmt, err := parseSource(origin, src)
 	if err != nil {
 		return nil, err

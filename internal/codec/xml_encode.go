@@ -200,10 +200,10 @@ type xmlEncoder struct {
 	declMod string
 	declRaw []byte
 
-	pendingDecls []prefixDecl
-	hoistMods    []string
-	hoistPrefix  []string
-	hoistDecls   []prefixDecl
+	pendingRaw    [][]byte
+	hoistMods     []string
+	hoistPrefixes []string
+	hoistRaw      [][]byte
 }
 
 func (e *xmlEncoder) orderFor(def *model.SchemaNode) *childOrder {
@@ -211,8 +211,8 @@ func (e *xmlEncoder) orderFor(def *model.SchemaNode) *childOrder {
 		return e.lastOrder
 	}
 	var co *childOrder
-	if def != nil && e.c != nil && e.c.kids != nil {
-		co = e.c.kids[def]
+	if def != nil && e.c != nil {
+		co = e.c.childOrderFor(def)
 	}
 	e.lastDef, e.lastOrder = def, co
 	return co
@@ -266,7 +266,7 @@ func (e *xmlEncoder) indent(depth int) {
 
 func (e *xmlEncoder) writeOpen(qname model.QName, op model.EditOp, decls []prefixDecl, selfClose bool) (nsScope, *model.Error) {
 	parent := nsScope{ns: e.defaultNS, mod: e.defaultMod}
-	if op == model.OpNone && len(decls) == 0 && len(e.pendingDecls) == 0 && qname.Module == e.defaultMod {
+	if op == model.OpNone && len(decls) == 0 && len(e.pendingRaw) == 0 && qname.Module == e.defaultMod {
 		// Common case: same default namespace, no declarations or operation.
 		e.buf = append(e.buf, '<')
 		e.buf = append(e.buf, qname.Name...)
@@ -294,19 +294,11 @@ func (e *xmlEncoder) writeOpen(qname model.QName, op model.EditOp, decls []prefi
 		e.defaultNS = ns
 	}
 	e.defaultMod = qname.Module
-	if len(e.pendingDecls) > 0 {
-		for _, d := range e.pendingDecls {
-			if d.raw != nil {
-				e.buf = append(e.buf, d.raw...)
-				continue
-			}
-			e.buf = append(e.buf, ` xmlns:`...)
-			e.buf = append(e.buf, d.prefix...)
-			e.buf = append(e.buf, `="`...)
-			e.buf = appendXMLAttr(e.buf, d.uri)
-			e.buf = append(e.buf, '"')
+	if len(e.pendingRaw) > 0 {
+		for _, raw := range e.pendingRaw {
+			e.buf = append(e.buf, raw...)
 		}
-		e.pendingDecls = e.pendingDecls[:0]
+		e.pendingRaw = e.pendingRaw[:0]
 	}
 	for _, d := range decls {
 		if d.raw != nil {
@@ -350,6 +342,12 @@ func (e *xmlEncoder) writeClose(local string, parent nsScope) {
 // prefix declarations that can be emitted once on the outermost element.
 func (e *xmlEncoder) prepareScopedPrefixes(root *model.Node) {
 	if root == nil {
+		return
+	}
+	if c := root.CachedScopePrefixes(); c != nil {
+		e.hoistMods = c.Mods
+		e.hoistPrefixes = c.Prefixes
+		e.hoistRaw = c.RawDecls
 		return
 	}
 	var mods []string
@@ -436,29 +434,35 @@ func (e *xmlEncoder) prepareScopedPrefixes(root *model.Node) {
 		}
 		used = append(used, cand)
 		e.hoistMods = append(e.hoistMods, mod)
-		e.hoistPrefix = append(e.hoistPrefix, cand)
+		e.hoistPrefixes = append(e.hoistPrefixes, cand)
 		raw := make([]byte, 0, len(cand)+len(m.Namespace)+12)
 		raw = append(raw, ` xmlns:`...)
 		raw = append(raw, cand...)
 		raw = append(raw, `="`...)
 		raw = appendXMLAttr(raw, m.Namespace)
 		raw = append(raw, '"')
-		e.hoistDecls = append(e.hoistDecls, prefixDecl{prefix: cand, module: mod, uri: m.Namespace, raw: raw})
+		e.hoistRaw = append(e.hoistRaw, raw)
+	}
+	if root.Immutable() {
+		c := root.StoreScopePrefixes(&model.ScopePrefixCache{Mods: e.hoistMods, Prefixes: e.hoistPrefixes, RawDecls: e.hoistRaw})
+		e.hoistMods = c.Mods
+		e.hoistPrefixes = c.Prefixes
+		e.hoistRaw = c.RawDecls
 	}
 }
 
 func (e *xmlEncoder) hoistedPrefix(mod string) (string, bool) {
 	for i, m := range e.hoistMods {
 		if m == mod {
-			return e.hoistPrefix[i], true
+			return e.hoistPrefixes[i], true
 		}
 	}
 	return "", false
 }
 
 func (e *xmlEncoder) setTopDecls() {
-	if e.opts.ScopePrefixes && len(e.hoistDecls) > 0 {
-		e.pendingDecls = e.hoistDecls
+	if e.opts.ScopePrefixes && len(e.hoistRaw) > 0 {
+		e.pendingRaw = e.hoistRaw
 	}
 }
 
@@ -472,7 +476,7 @@ func (e *xmlEncoder) encodeTree(t *model.Tree) *model.Error {
 func (e *xmlEncoder) encodeNode(node *model.Node) *model.Error {
 	if e.opts.ScopePrefixes {
 		e.prepareScopedPrefixes(node)
-		e.pendingDecls = e.hoistDecls
+		e.pendingRaw = e.hoistRaw
 	}
 	def := node.Def
 	if def != nil && (def.Kind == model.SchemaInput || def.Kind == model.SchemaOutput ||
@@ -500,7 +504,7 @@ func (e *xmlEncoder) encodeNode(node *model.Node) *model.Error {
 			return model.NewError(model.ErrorTypeApplication, model.TagInvalidValue,
 				fmt.Sprintf("codec: XML single leaf-list resource requires exactly 1 value, got %d", len(node.Values)))
 		}
-		return e.emitLeafText(q, def, node.Values[0], leafListElemOp(node, 0))
+		return e.emitLeafText(q, def, node.Values[0], leafListElemOp(node, 0), nil)
 	case model.NodeContainer:
 		if def != nil && def.Kind == model.SchemaNotification {
 			return e.emitElement(node, def, def.QName, 0, node.Op)
@@ -614,7 +618,7 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 					q = ldef.QName
 				}
 				e.setTopDecls()
-				if err := e.emitLeafText(q, ldef, v, leafListElemOp(ch, i)); err != nil {
+				if err := e.emitLeafText(q, ldef, v, leafListElemOp(ch, i), nil); err != nil {
 					firstErr = err
 					return false
 				}
@@ -630,7 +634,7 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 				q = cd.QName
 			}
 			e.setTopDecls()
-			if err := e.emitLeafText(q, cd, ch.Value, ch.Op); err != nil {
+			if err := e.emitLeafText(q, cd, ch.Value, ch.Op, ch); err != nil {
 				firstErr = err
 				return false
 			}
@@ -708,7 +712,7 @@ func (e *xmlEncoder) emitContainerBody(node *model.Node, childDef *model.SchemaN
 				if q.IsZero() && ldef != nil {
 					q = ldef.QName
 				}
-				if err := e.emitLeafText(q, ldef, v, leafListElemOp(ch, i)); err != nil {
+				if err := e.emitLeafText(q, ldef, v, leafListElemOp(ch, i), nil); err != nil {
 					childErr = err
 					return false
 				}
@@ -727,7 +731,7 @@ func (e *xmlEncoder) emitContainerBody(node *model.Node, childDef *model.SchemaN
 			if q.IsZero() && cd != nil {
 				q = cd.QName
 			}
-			if err := e.emitLeafText(q, cd, ch.Value, ch.Op); err != nil {
+			if err := e.emitLeafText(q, cd, ch.Value, ch.Op, ch); err != nil {
 				childErr = err
 				return false
 			}
@@ -781,7 +785,7 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 			}
 		}
 		hasKids := nodeHasVisibleChildren(node, childDef, e.content)
-		if op == model.OpNone && qname.Module == e.defaultMod && len(e.pendingDecls) == 0 {
+		if op == model.OpNone && qname.Module == e.defaultMod && len(e.pendingRaw) == 0 {
 			e.buf = append(e.buf, '<')
 			e.buf = append(e.buf, qname.Name...)
 			if !hasKids {
@@ -822,7 +826,7 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 		e.writeClose(qname.Name, parent)
 		return nil
 	case model.NodeLeaf:
-		return e.emitLeafText(qname, def, node.Value, op)
+		return e.emitLeafText(qname, def, node.Value, op, node)
 	case model.NodeAnyData, model.NodeAnyXML:
 		if node.RawFormat != "" && node.RawFormat != model.EncodingXML {
 			return model.NewError(model.ErrorTypeApplication, model.TagOperationNotSupported,
@@ -845,11 +849,11 @@ func (e *xmlEncoder) emitElement(node *model.Node, def *model.SchemaNode, qname 
 	}
 }
 
-func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v model.Value, op model.EditOp) *model.Error {
+func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v model.Value, op model.EditOp, leafNode *model.Node) *model.Error {
 	// Fast path: a plain leaf with no edit operation or prefix declarations
 	// emits <name>text</name>; it has no children, so the namespace scope does
 	// not change and no open/close scope bookkeeping is needed.
-	if op == model.OpNone && v.Str != "" && len(e.pendingDecls) == 0 {
+	if op == model.OpNone && v.Str != "" && len(e.pendingRaw) == 0 {
 		switch v.Kind {
 		case model.KindEmpty, model.KindIdentityRef, model.KindInstanceID:
 		default:
@@ -869,7 +873,19 @@ func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v mo
 				e.buf = append(e.buf, '"')
 			}
 			e.buf = append(e.buf, '>')
-			e.buf = appendXMLText(e.buf, v.Str)
+			if leafNode != nil && leafNode.Immutable() {
+				if b := leafNode.CachedXMLText(); b != nil {
+					e.buf = append(e.buf, b...)
+				} else {
+					start := len(e.buf)
+					e.buf = appendXMLText(e.buf, v.Str)
+					cp := make([]byte, len(e.buf)-start)
+					copy(cp, e.buf[start:])
+					leafNode.StoreXMLText(cp)
+				}
+			} else {
+				e.buf = appendXMLText(e.buf, v.Str)
+			}
 			e.buf = append(e.buf, "</"...)
 			e.buf = append(e.buf, qname.Name...)
 			e.buf = append(e.buf, '>')
@@ -913,7 +929,7 @@ func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v mo
 		e.scratch = append(e.scratch, local...)
 		byteText = e.scratch
 		if hoisted {
-			if op == model.OpNone && qname.Module == e.defaultMod && len(e.pendingDecls) == 0 {
+			if op == model.OpNone && qname.Module == e.defaultMod && len(e.pendingRaw) == 0 {
 				e.buf = append(e.buf, '<')
 				e.buf = append(e.buf, qname.Name...)
 				e.buf = append(e.buf, '>')
@@ -934,7 +950,7 @@ func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v mo
 				e.declRaw = appendXMLAttr(e.declRaw, m.Namespace)
 				e.declRaw = append(e.declRaw, '"')
 			}
-			if op == model.OpNone && qname.Module == e.defaultMod && len(e.pendingDecls) == 0 {
+			if op == model.OpNone && qname.Module == e.defaultMod && len(e.pendingRaw) == 0 {
 				e.buf = append(e.buf, '<')
 				e.buf = append(e.buf, qname.Name...)
 				e.buf = append(e.buf, e.declRaw...)

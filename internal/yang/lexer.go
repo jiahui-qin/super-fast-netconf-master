@@ -132,8 +132,9 @@ func (l *lexer) next() (token, *Error) {
 			(l.src[l.pos+1] == '/' || l.src[l.pos+1] == '*') {
 			break
 		}
-		l.advanceByte()
+		l.pos++
 	}
+	l.col += l.pos - start
 	if l.pos == start {
 		// Should not happen; guard against infinite loops.
 		l.advanceByte()
@@ -281,10 +282,12 @@ func validIdentifier(s string) bool {
 	return true
 }
 
+const stmtChunk = 128
+
 type parser struct {
 	l     *lexer
 	tok   token
-	arena []Stmt // statement storage for one source file; never reallocated
+	arena []Stmt // current statement chunk; chunks are never reallocated
 }
 
 func (p *parser) advance() *Error {
@@ -302,15 +305,7 @@ func parseSource(origin, src string) (*Stmt, *Error) {
 	if strings.HasPrefix(src, "\xef\xbb\xbf") {
 		src = src[3:]
 	}
-	// Upper-bound the statement count (every statement is terminated by ';'
-	// or '{') so Stmt values can be stored in one arena allocation.
-	est := 0
-	for i := 0; i < len(src); i++ {
-		if src[i] == ';' || src[i] == '{' {
-			est++
-		}
-	}
-	p := &parser{l: newLexer(origin, src), arena: make([]Stmt, 0, est)}
+	p := &parser{l: newLexer(origin, src)}
 	if err := p.advance(); err != nil {
 		return nil, err
 	}
@@ -349,13 +344,11 @@ func (p *parser) parseStmt() (*Stmt, *Error) {
 	if !validKeyword(p.tok.text) {
 		return nil, parseErr(p.l.origin, p.tok.line, p.tok.col, "invalid statement keyword %q", p.tok.text)
 	}
-	var st *Stmt
-	if len(p.arena) < cap(p.arena) {
-		p.arena = append(p.arena, Stmt{Keyword: p.tok.text, Line: p.tok.line, Col: p.tok.col})
-		st = &p.arena[len(p.arena)-1]
-	} else {
-		st = &Stmt{Keyword: p.tok.text, Line: p.tok.line, Col: p.tok.col}
+	if len(p.arena) == cap(p.arena) {
+		p.arena = make([]Stmt, 0, stmtChunk)
 	}
+	p.arena = append(p.arena, Stmt{Keyword: p.tok.text, Line: p.tok.line, Col: p.tok.col})
+	st := &p.arena[len(p.arena)-1]
 	if err := p.advance(); err != nil {
 		return nil, err
 	}

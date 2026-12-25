@@ -119,12 +119,25 @@ func sortQNames(qs []model.QName) {
 	})
 }
 
+// schemaIndex returns the lazily built schema traversal index. It is created
+// on first write/validation so startup does not pay for schema walks when the
+// datastore is only serving snapshots.
+func (s *Store) schemaIndex() *schemaIndex {
+	if s == nil {
+		return nil
+	}
+	s.idxOnce.Do(func() {
+		s.idx = newSchemaIndex(s.schema)
+	})
+	return s.idx
+}
+
 func (s *Store) childrenFor(def *model.SchemaNode) []*model.SchemaNode {
 	if def == nil {
 		return nil
 	}
-	if s.idx != nil {
-		if list, ok := s.idx.order[def]; ok {
+	if ix := s.schemaIndex(); ix != nil {
+		if list, ok := ix.order[def]; ok {
 			return list
 		}
 	}
@@ -158,8 +171,8 @@ func (s *Store) schemaRootChild(q model.QName) *model.SchemaNode {
 			return n
 		}
 	}
-	if s.idx != nil {
-		for _, n := range s.idx.top {
+	if ix := s.schemaIndex(); ix != nil {
+		for _, n := range ix.top {
 			if n.QName == q {
 				return n
 			}
@@ -176,8 +189,8 @@ func (s *Store) hasChildWithOtherModule(def *model.SchemaNode, q model.QName) bo
 	}
 	var list []*model.SchemaNode
 	if def == nil {
-		if s.idx != nil {
-			list = s.idx.top
+		if ix := s.schemaIndex(); ix != nil {
+			list = ix.top
 		}
 	} else {
 		list = s.childrenFor(def)

@@ -88,8 +88,8 @@ func (e *jsonEncoder) orderFor(def *model.SchemaNode) *childOrder {
 		return e.lastOrder
 	}
 	var co *childOrder
-	if def != nil && e.c != nil && e.c.kids != nil {
-		co = e.c.kids[def]
+	if def != nil && e.c != nil {
+		co = e.c.childOrderFor(def)
 	}
 	e.lastDef, e.lastOrder = def, co
 	return co
@@ -152,7 +152,7 @@ func (e *jsonEncoder) encodeNode(node *model.Node) *model.Error {
 		})
 	case model.NodeLeaf:
 		return e.writeRootWrapper(q, func() *model.Error {
-			return e.writeScalar(node.Value)
+			return e.writeLeafValue(node)
 		})
 	case model.NodeLeafList:
 		return e.writeRootWrapper(q, func() *model.Error {
@@ -279,7 +279,7 @@ func (e *jsonEncoder) writeMemberValue(node *model.Node, def *model.SchemaNode, 
 	case model.NodeListEntry:
 		return e.writeListArray(def, q.Module, []*model.Node{node}, depth)
 	case model.NodeLeaf:
-		return e.writeScalar(node.Value)
+		return e.writeLeafValue(node)
 	case model.NodeLeafList:
 		return e.writeScalarArray(node.Values, depth)
 	case model.NodeAnyData, model.NodeAnyXML:
@@ -337,6 +337,26 @@ func (e *jsonEncoder) writeScalarArray(values []model.Value, depth int) *model.E
 	}
 	e.buf = append(e.buf, ']')
 	return nil
+}
+
+// writeLeafValue encodes a leaf scalar, reusing per-node cached bytes for
+// immutable datastore snapshot leaves.
+func (e *jsonEncoder) writeLeafValue(n *model.Node) *model.Error {
+	if n.Immutable() {
+		if b := n.CachedJSONScalar(); b != nil {
+			e.buf = append(e.buf, b...)
+			return nil
+		}
+		start := len(e.buf)
+		if err := e.writeScalar(n.Value); err != nil {
+			return err
+		}
+		cp := make([]byte, len(e.buf)-start)
+		copy(cp, e.buf[start:])
+		n.StoreJSONScalar(cp)
+		return nil
+	}
+	return e.writeScalar(n.Value)
 }
 
 func (e *jsonEncoder) writeScalar(v model.Value) *model.Error {
