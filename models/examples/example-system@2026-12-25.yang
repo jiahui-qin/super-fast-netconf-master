@@ -106,7 +106,7 @@ module example-system {
 
     list interface {
       key "name";
-      max-elements 16;
+      max-elements 64;
       ordered-by user;
       description "Network interfaces.";
 

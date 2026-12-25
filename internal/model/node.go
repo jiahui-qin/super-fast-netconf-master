@@ -54,7 +54,8 @@ const (
 	OpReplace
 	OpCreate
 	OpDelete
-	// OpRemove is NETCONF 1.1 "remove" (delete if present, no error otherwise, P1).
+	// OpRemove is NETCONF 1.1 "remove": MVP supported; identical to OpDelete
+	// except a missing target/value is a silent no-op (no data-missing).
 	OpRemove
 )
 

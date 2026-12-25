@@ -55,12 +55,17 @@ func (r *Registry) Schema() *model.Schema { return r.schema }
 //     the latest candidate revision; conflicting pins or missing pinned
 //     revisions fail naming the importers; unselected revisions are ignored.
 //
-// Compiler obligations (contract): set Type.LeafRefTarget for every leafref,
-// precompile Pattern.Re (RE2, anchored), populate Module.Features with every
-// declared feature name sorted (MVP does not prune by if-feature), accept and
-// structurally retain P1 statements used by embedded models (action, feature,
-// must, when, anydata, leaf-list/choice default, require-instance false,
-// unique), and tolerate unknown extensions.
+// Compiler obligations (contract; docs/ARCH.md §4.2/§7.2): set
+// Type.LeafRefTarget for every leafref and normalize Type.LeafRefPath with
+// internal/value.ParseLeafRefPath; precompile Pattern.Re (RE2, anchored);
+// populate Module.Features with every declared feature name sorted (MVP does
+// not prune by if-feature); normalize SchemaNode.Default/HasDefault/Defaults
+// to canonical lexical values via internal/value.Parse (identityref default
+// in the module's own namespace becomes module:identity, e.g.
+// "example-system:ethernet"); accept and structurally retain P1 statements
+// used by embedded models (action, feature, must, when, anydata,
+// leaf-list/choice default, require-instance false, unique); tolerate unknown
+// extensions. internal/yang may import internal/value.
 //
 // TODO(YANG milestone): implement. The stub keeps the signature stable.
 func (r *Registry) Load(dirs ...string) error { return ErrNotImplemented }

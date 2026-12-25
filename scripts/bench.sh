@@ -18,7 +18,8 @@
 #     "LIGHTY READY" (no surrounding whitespace).
 #   - Diagnostics go to stderr. On failure no METRIC lines are printed and the
 #     script exits non-zero.
-#   - Harness self-test (dummy binaries, reproducible): python3 bench/test_harness.py
+#   - Reproducible self-tests: make test-harness (python3 bench/test_harness.py
+#     8 cases + python3 bench/test_seed.py 4 cases)
 #
 # Tunables are documented in bench/README.md. Set BENCH_SKIP_BUILD=1 to reuse
 # existing binaries.

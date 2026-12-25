@@ -14,6 +14,8 @@ func exampleSchema() *model.Schema {
 	mod := "example-system"
 	nameLeaf := &model.SchemaNode{QName: model.QName{Module: mod, Name: "name"}, Kind: model.SchemaLeaf, Config: true, Type: strType()}
 	resultLeaf := &model.SchemaNode{QName: model.QName{Module: mod, Name: "result"}, Kind: model.SchemaLeaf, Config: true, Type: strType()}
+	pingMod := "example-p1"
+	pingResultLeaf := &model.SchemaNode{QName: model.QName{Module: pingMod, Name: "result"}, Kind: model.SchemaLeaf, Config: true, Type: strType()}
 	enumType := &model.Type{Kind: model.TypeEnumeration, Enums: []model.Enum{{Name: "up"}, {Name: "down"}, {Name: "testing"}}}
 	adminLeaf := &model.SchemaNode{QName: model.QName{Module: mod, Name: "admin-state"}, Kind: model.SchemaLeaf, Config: false, Type: enumType}
 	timeLeaf := &model.SchemaNode{QName: model.QName{Module: mod, Name: "event-time"}, Kind: model.SchemaLeaf, Config: false, Type: strType()}
@@ -36,12 +38,12 @@ func exampleSchema() *model.Schema {
 	input.Parent, output.Parent = reset, reset
 
 	pingOut := &model.SchemaNode{
-		QName: model.QName{Module: mod, Name: "output"}, Kind: model.SchemaOutput,
-		ChildIndex: map[model.QName]*model.SchemaNode{resultLeaf.QName: resultLeaf},
-		Children:   []*model.SchemaNode{resultLeaf},
+		QName: model.QName{Module: pingMod, Name: "output"}, Kind: model.SchemaOutput,
+		ChildIndex: map[model.QName]*model.SchemaNode{pingResultLeaf.QName: pingResultLeaf},
+		Children:   []*model.SchemaNode{pingResultLeaf},
 	}
 	ping := &model.SchemaNode{
-		QName: model.QName{Module: mod, Name: "ping"}, Kind: model.SchemaAction,
+		QName: ExamplePing, Kind: model.SchemaAction,
 		Children: []*model.SchemaNode{pingOut},
 	}
 	pingOut.Parent = ping
@@ -160,13 +162,16 @@ func TestBuiltinExampleHandlers(t *testing.T) {
 		t.Fatal("no notification published by reset-interface")
 	}
 
-	// action ping returns result=reachable.
+	// action example-p1:ping returns result=reachable (result leaf in example-p1).
 	out, err = reg.InvokeAction(context.Background(), model.Path{{QName: model.QName{Module: "example-system", Name: "interface"}}}, ExamplePing, nil)
 	if err != nil {
 		t.Fatalf("InvokeAction(ping) = %v", err)
 	}
-	if res := out.Child(model.QName{Module: "example-system", Name: "result"}); res == nil || res.Value.Str != "reachable" {
+	if res := out.Child(model.QName{Module: "example-p1", Name: "result"}); res == nil || res.Value.Str != "reachable" {
 		t.Fatalf("ping output = %+v", out)
+	}
+	if out.Def == nil || out.Def.QName.Module != "example-p1" {
+		t.Fatalf("ping output Def = %+v, want module example-p1", out.Def)
 	}
 
 	// A schema without example operations registers nothing and succeeds.

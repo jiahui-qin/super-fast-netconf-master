@@ -1,0 +1,235 @@
+{
+  "example-system:system": {
+    "hostname": "bench-router",
+    "dns-server": [
+      "192.0.2.1",
+      "192.0.2.2"
+    ],
+    "interface": [
+      {
+        "name": "eth0",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth1",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth2",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth3",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth4",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth5",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth6",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth7",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth8",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth9",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth10",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth11",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth12",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth13",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth14",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth15",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth16",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth17",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth18",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth19",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth20",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth21",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth22",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth23",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth24",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth25",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth26",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth27",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth28",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth29",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth30",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      },
+      {
+        "name": "eth31",
+        "mtu": 1500,
+        "enabled": true,
+        "type": "example-system:ethernet",
+        "admin-state": "up"
+      }
+    ]
+  }
+}

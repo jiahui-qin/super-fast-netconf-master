@@ -88,6 +88,10 @@ func EffectiveType(t *model.Type) (*model.Type, *model.Error) {
 	if t == nil {
 		return nil, schemaErr("value: nil type")
 	}
+	if t.Kind != model.TypeLeafRef {
+		// Fast path: no allocation for the common non-leafref case.
+		return t, nil
+	}
 	seen := make(map[*model.Type]bool)
 	for t.Kind == model.TypeLeafRef {
 		if seen[t] {
@@ -236,10 +240,18 @@ func ParseJSON(schema *model.Schema, t *model.Type, kind JSONKind, token string)
 }
 
 // jsonCompatible reports whether an effective (non-leafref) type can accept a
-// JSON scalar of category kind. Nested unions are left to ParseJSON recursion.
+// JSON scalar of category kind.
+//
+// A union (including a nested union member) is always compatible here: its
+// members are recursively filtered/selected by ParseJSON, which checks each
+// member's effective category. Returning true for TypeUnion for every JSON
+// category is what makes nested union JSON number/bool/null work.
 func jsonCompatible(eff *model.Type, kind JSONKind) bool {
 	if eff == nil {
 		return false
+	}
+	if eff.Kind == model.TypeUnion {
+		return true
 	}
 	switch kind {
 	case JSONNull:
@@ -252,7 +264,7 @@ func jsonCompatible(eff *model.Type, kind JSONKind) bool {
 		switch eff.Kind {
 		case model.TypeString, model.TypeBinary, model.TypeBits,
 			model.TypeEnumeration, model.TypeIdentityRef,
-			model.TypeInstanceIdentifier, model.TypeUnion:
+			model.TypeInstanceIdentifier:
 			return true
 		}
 		return false
@@ -388,7 +400,9 @@ func uintBounds(k model.TypeKind) (uint64, uint64) {
 }
 
 func parseInt(t *model.Type, raw string) (model.Value, *model.Error) {
-	s := strings.TrimSpace(raw)
+	// Strict lexical: surrounding whitespace is not accepted (RFC 7950 §9.2;
+	// JSON numbers never contain spaces).
+	s := raw
 	if s == "" {
 		return model.Value{}, invalid("empty value for %s", t.Kind)
 	}
@@ -407,7 +421,7 @@ func parseInt(t *model.Type, raw string) (model.Value, *model.Error) {
 }
 
 func parseUint(t *model.Type, raw string) (model.Value, *model.Error) {
-	s := strings.TrimSpace(raw)
+	s := raw
 	if s == "" {
 		return model.Value{}, invalid("empty value for %s", t.Kind)
 	}
@@ -542,7 +556,7 @@ func parseLengthRange(r model.Range) (uint64, uint64, *model.Error) {
 }
 
 func parseBool(raw string) (model.Value, *model.Error) {
-	switch strings.TrimSpace(raw) {
+	switch raw {
 	case "true":
 		return model.BoolValue(true), nil
 	case "false":
@@ -557,7 +571,7 @@ func parseDecimal(t *model.Type, raw string) (model.Value, *model.Error) {
 	if fd < 1 || fd > 18 {
 		return model.Value{}, schemaErr("invalid decimal64 fraction-digits %d", fd)
 	}
-	scaled, err := parseDecimalScaled(strings.TrimSpace(raw), fd)
+	scaled, err := parseDecimalScaled(raw, fd)
 	if err != nil {
 		return model.Value{}, err
 	}
@@ -605,8 +619,10 @@ func parseDecimalRange(r model.Range, fd int) (int64, int64, *model.Error) {
 }
 
 // parseDecimalScaled parses a plain decimal lexical ("-12.50", "12", "0.5")
-// into an int64 scaled by 10^fd. Exponents are rejected. Fractional digits
-// beyond fd must be zero to be accepted.
+// into an int64 scaled by 10^fd. Strict RFC 7950 §9.3.1 lexical: no surrounding
+// whitespace, no exponent, and fractional digits MUST NOT exceed fd (even if
+// the extra digits are zero). Fewer fractional digits are padded with zeros;
+// the canonical form always has exactly fd fractional digits.
 func parseDecimalScaled(s string, fd int) (int64, *model.Error) {
 	if s == "" {
 		return 0, invalid("empty decimal64 value")
@@ -633,10 +649,7 @@ func parseDecimalScaled(s string, fd int) (int64, *model.Error) {
 		return 0, invalid("invalid decimal64 value")
 	}
 	if len(fracPart) > fd {
-		if strings.TrimRight(fracPart[fd:], "0") != "" {
-			return 0, invalid("decimal64 value has more than %d fraction digits", fd)
-		}
-		fracPart = fracPart[:fd]
+		return 0, invalid("decimal64 lexical value has %d fraction digits, maximum is fraction-digits=%d", len(fracPart), fd)
 	}
 	fracPart += strings.Repeat("0", fd-len(fracPart))
 	digits := strings.TrimLeft(intPart+fracPart, "0")
@@ -689,8 +702,8 @@ func formatDecimal(scaled int64, fd int) string {
 }
 
 func parseBinary(t *model.Type, raw string) (model.Value, *model.Error) {
-	s := strings.TrimSpace(raw)
-	b, err := base64.StdEncoding.DecodeString(s)
+	// Strict base64: no surrounding or embedded whitespace.
+	b, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
 		return model.Value{}, invalid("value is not valid base64: %v", err)
 	}
@@ -701,10 +714,16 @@ func parseBinary(t *model.Type, raw string) (model.Value, *model.Error) {
 }
 
 func parseBits(t *model.Type, raw string) (model.Value, *model.Error) {
-	fields := strings.Fields(raw)
-	if len(fields) == 0 {
+	// Strict bits lexical: names separated by single spaces, no leading,
+	// trailing, or repeated whitespace, no tabs/newlines. Empty means no bits.
+	if raw == "" {
 		return model.BitsValue(), nil
 	}
+	if strings.HasPrefix(raw, " ") || strings.HasSuffix(raw, " ") || strings.Contains(raw, "  ") ||
+		strings.ContainsAny(raw, "\t\n\r") {
+		return model.Value{}, invalid("bits value %q has invalid whitespace", raw)
+	}
+	fields := strings.Split(raw, " ")
 	positions := make(map[string]uint32, len(t.Bits))
 	for _, b := range t.Bits {
 		positions[b.Name] = b.Position
@@ -735,7 +754,7 @@ func parseBits(t *model.Type, raw string) (model.Value, *model.Error) {
 }
 
 func parseEnum(t *model.Type, raw string) (model.Value, *model.Error) {
-	s := strings.TrimSpace(raw)
+	s := raw
 	for _, e := range t.Enums {
 		if e.Name == s {
 			return model.EnumValue(s), nil
@@ -745,10 +764,13 @@ func parseEnum(t *model.Type, raw string) (model.Value, *model.Error) {
 }
 
 func parseIdentityRef(schema *model.Schema, t *model.Type, raw string) (model.Value, *model.Error) {
-	s := strings.TrimSpace(raw)
+	// value.Parse accepts canonical module-name qualification only. XML codecs
+	// must resolve in-scope xmlns prefixes to module names first (see
+	// codec.ResolveIdentityRefXML); JSON already uses module names.
+	s := raw
 	q, err := model.ParseQName(s)
 	if err != nil || q.Module == "" || q.Name == "" {
-		return model.Value{}, invalid("identityref value %q must be module-qualified (module:identity)", raw)
+		return model.Value{}, invalid("identityref value %q must be module-qualified (module:identity); XML prefixes must be resolved by the codec first", raw)
 	}
 	if schema == nil {
 		return model.Value{}, schemaErr("identityref requires a compiled schema")

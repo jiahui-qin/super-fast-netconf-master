@@ -8,7 +8,11 @@ protocol stack: the dummies implement just the CLI contract surface (READY line,
 HTTP PUT seed acceptance, yang validate exit code, loadgen rps line). It checks:
   - happy path emits exactly the six METRIC lines in contract order;
   - non-zero yang validate exits and prints no METRIC lines;
-  - a padded READY line is rejected (exact-match requirement);
+  - a padded READY line or any extra stdout line before READY is rejected;
+  - a yang validate OK line that does not match
+    "OK modules=<n> module-set-id=<64 hex>" is rejected;
+  - loadgen stdout that is malformed or reports errors/zero counters is
+    rejected even when the process exits 0;
   - loadgen failures print no METRIC lines.
 """
 
@@ -51,7 +55,7 @@ if args and args[0] == "yang":
     if rc:
         print("dummy yang failure", file=sys.stderr)
         sys.exit(rc)
-    print("OK modules=1 module-set-id=dummy")
+    print(os.environ.get("DUMMY_YANG_OK", "OK modules=1 module-set-id=" + "a" * 64))
     sys.exit(0)
 if args and args[0] == "serve":
     rest = "127.0.0.1:18181"
@@ -79,6 +83,9 @@ if args and args[0] == "serve":
 
     signal.signal(signal.SIGTERM, on_term)
     signal.signal(signal.SIGINT, on_term)
+    noise = os.environ.get("DUMMY_SERVE_NOISE")
+    if noise:
+        print(noise, flush=True)
     print(os.environ.get("DUMMY_READY_TEXT", "LIGHTY READY"), flush=True)
     while True:
         time.sleep(0.05)
@@ -94,7 +101,7 @@ rc = int(os.environ.get("DUMMY_LOADGEN_EXIT", "0"))
 if rc:
     print("dummy loadgen failure", file=sys.stderr)
     sys.exit(rc)
-print("rps=12345.5 ok=100 errors=0 seconds=0.1")
+print(os.environ.get("DUMMY_LOADGEN_LINE", "rps=12345.5 ok=100 errors=0 seconds=0.1"))
 """
 
 
@@ -190,6 +197,30 @@ class HarnessSelfTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(r.stdout, "")
         self.assertIn("loadgen", r.stderr)
+
+    def test_extra_stdout_before_ready_is_rejected(self):
+        r = self.run_harness(DUMMY_SERVE_NOISE="noise")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("unexpected stdout line", r.stderr)
+
+    def test_bad_yang_ok_line_is_rejected(self):
+        r = self.run_harness(DUMMY_YANG_OK="OK modules=1 module-set-id=dummy")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("module-set-id", r.stderr)
+
+    def test_loadgen_error_line_is_rejected(self):
+        r = self.run_harness(DUMMY_LOADGEN_LINE="rps=12345.5 ok=100 errors=1 seconds=0.1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("errors=1", r.stderr)
+
+    def test_loadgen_malformed_line_is_rejected(self):
+        r = self.run_harness(DUMMY_LOADGEN_LINE="rps=12345.5 ok=100 errors=0")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("does not match", r.stderr)
 
 
 if __name__ == "__main__":

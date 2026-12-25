@@ -8,7 +8,12 @@
   decimal64/binary/union, leafref, instance-identifier, relative augment, rpc,
   top-level notification and anydata. It avoids imports (placeholder
   `address-union` uses uint16/string) so it loads before the standard model
-  set is packaged.
+  set is packaged. `list interface` has `max-elements 64` so the committed
+  32-interface benchmark seed (`bench/data/seed.json`) is valid; the seed also
+  carries the mandatory `hostname` and is checked by `bench/test_seed.py`.
+  Default values in the YANG are normalized by W1 via `internal/value.Parse`
+  (e.g. `default ethernet` on identityref becomes canonical
+  `example-system:ethernet` in `SchemaNode.Default` with `HasDefault=true`).
 
   P1 constructs intentionally NOT in this file: `action`, `feature`/`if-feature`,
   `must`/`when`, `deviation`, `extension`, nested notification. Do not add them
@@ -22,7 +27,9 @@
   `yang:date-and-time`.
 - `example-p1@2026-12-25.yang` — companion P1 constructs: `action ping` under
   `system/interface`, `feature qos` + `if-feature`, `must`/`when`, nested
-  notification.
+  notification. The action's QName is **`example-p1:ping`** (it belongs to
+  the module declaring it, even when placed via augment), matching the
+  built-in handler constant `server.ExamplePing`.
 - `example-ext@2026-12-25.yang` — extension declaration/usage + unknown
   extension tolerance fixture.
 - `example-deviations@2026-12-25.yang` — deviation (not-supported/replace/add/

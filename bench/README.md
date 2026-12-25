@@ -12,10 +12,15 @@ repository root. The authoritative contract and measurement definitions live in
 - `harness.py` — measurement orchestration invoked by `scripts/bench.sh`
   (implemented; see contract below).
 - `test_harness.py` — reproducible self-test of `harness.py` with dummy
-  binaries, runnable in CI via `python3 bench/test_harness.py` or
-  `make test-harness`.
-- `data/seed.json` (planned M4) — fixed dataset PUT before load measurement
-  (`example-system:system` JSON, ~32 interfaces). Required for a real run.
+  binaries (8 cases: happy path, failure paths, extra stdout/READY, bad OK
+  line, bad loadgen lines), runnable via `python3 bench/test_harness.py`.
+- `test_seed.py` — 4-case contract test for `data/seed.json` against
+  example-system (wrapper, mandatory hostname, 32 interfaces ≤ model
+  `max-elements 64`, unique/valid entries).
+- `data/seed.json` — fixed committed dataset PUT before load measurement:
+  `{"example-system:system": {"hostname": "bench-router", "dns-server": [...],
+  "interface": [32 entries]}}` (~5.2 KB). Required for a real run.
+- `make test-harness` runs both Python self-tests (currently 8 + 4 cases).
 
 ## Output contract
 
@@ -39,7 +44,14 @@ stat. Diagnostics go to stderr. The script exits non-zero and prints **no**
 in `docs/ARCH.md` §10.3 and the docstring of `harness.py`.
 
 Readiness is matched exactly: stdout must contain the line `LIGHTY READY` with
-no surrounding whitespace (`harness.py` rejects `" LIGHTY READY"`).
+no surrounding whitespace. `harness.py` fails immediately on **any** other
+stdout line before READY (including empty lines and `" LIGHTY READY"`), so
+noisy services cannot pass. It also validates:
+- `yang validate` stdout is exactly one line
+  `OK modules=<n> module-set-id=<64 lowercase hex>` (warm-up and every run);
+- loadgen stdout is exactly one line
+  `rps=<float> ok=<n> errors=<n> seconds=<s>` with `ok>0`, `errors==0`,
+  `rps>0`, `seconds>0` (even if the process exits 0).
 
 ## Tunables (environment; synced with harness.py)
 
@@ -83,4 +95,16 @@ with a developer instance.
 - stdout carries exactly one line:
   `rps=<float> ok=<n> errors=<n> seconds=<s>` (diagnostics to stderr).
 - exits 0 only if `errors == 0` and `ok > 0`; exit 1 otherwise; exit 2 on usage
-  errors. Harness logs this full line to stderr for auditability.
+  errors. Harness logs this full line to stderr for auditability and rejects
+  any malformed line, nonzero `errors`, or zero counters even when exit code is
+  0.
+
+## Seed contract
+
+`data/seed.json` is a valid `example-system:system` configuration: mandatory
+`hostname`, exactly 32 interfaces (the model's `list interface` allows up to
+`max-elements 64`), unique names, mtu 68..9216, `type` module-qualified
+(`example-system:ethernet`), `admin-state` up/down/testing. `bench/test_seed.py`
+enforces this and fails before a benchmark if the model or seed drifts. The
+harness PUTs the file as-is to `BENCH_SEED_PATH`; a non-2xx response fails the
+run with no METRIC lines.

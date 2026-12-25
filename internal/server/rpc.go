@@ -95,10 +95,15 @@ func (r *RPCRegistry) InvokeAction(ctx context.Context, target model.Path, q mod
 	return out, nil
 }
 
-// Built-in example operation names (models/examples/example-system).
+// Built-in example operation names.
+//
+// reset-interface and interface-state-change live in example-system; the P1
+// action ping lives in the companion model example-p1 (action nodes are owned
+// by the module that declares them, so its QName is example-p1:ping, NOT
+// example-system:ping).
 var (
 	ExampleResetInterface = model.QName{Module: "example-system", Name: "reset-interface"}
-	ExamplePing           = model.QName{Module: "example-system", Name: "ping"}
+	ExamplePing           = model.QName{Module: "example-p1", Name: "ping"}
 	ExampleIfaceStateChg  = model.QName{Module: "example-system", Name: "interface-state-change"}
 )
 
@@ -109,8 +114,8 @@ var (
 //     non-nil and example-system:interface-state-change is defined, publishes
 //     an EventNotification with name (from input, default ""), admin-state
 //     "up" and event-time (RFC 3339 UTC).
-//   - action ping (if defined anywhere in the data schema): returns output
-//     leaf result="reachable".
+//   - action example-p1:ping (if defined anywhere in the data schema): returns
+//     output leaf result="reachable" (result leaf in module example-p1).
 //
 // Examples and e2e tests rely on these handlers; embedders that want different
 // behaviour pass their own api.RPCService in server.Config.RPC (which replaces

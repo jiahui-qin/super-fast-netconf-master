@@ -247,9 +247,22 @@ type SchemaNode struct {
 	Config    bool // effective config true/false
 	Mandatory bool
 	Presence  bool // container presence statement
-	Default   string
-	Units     string
-	Type      *Type // leaf / leaf-list only
+
+	// Default is the effective single default (inherited through typedefs) in
+	// the CANONICAL value lexical form produced by internal/value.Parse
+	// (identityref module-qualified, union member canonical, int/decimal/etc
+	// normalized). It is meaningful only when HasDefault is true: "" is a
+	// valid default for string and empty. The schema compiler resolves
+	// unqualified default QNames in the module's own namespace and uses
+	// internal/value to validate/normalize every default.
+	Default    string
+	HasDefault bool
+	// Defaults holds YANG 1.1 leaf-list default values (multiple defaults) in
+	// canonical lexical form, in declaration order. Empty when absent. MVP
+	// compiles and retains them; default materialisation/with-defaults is P1.
+	Defaults []string
+	Units    string
+	Type     *Type // leaf / leaf-list only
 
 	Keys          []QName // list keys in declaration order
 	Children      []*SchemaNode

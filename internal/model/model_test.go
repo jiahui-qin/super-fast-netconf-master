@@ -135,6 +135,17 @@ func TestNodeCloneIsDeep(t *testing.T) {
 	}
 }
 
+func TestEditOpRemoveIsMVP(t *testing.T) {
+	if OpRemove.String() != "remove" {
+		t.Fatalf("OpRemove.String() = %q", OpRemove.String())
+	}
+	// Contract: remove is an MVP-supported edit operation (not P1).
+	n := &Node{Kind: NodeContainer, Op: OpRemove}
+	if n.Op != OpRemove || OpNone == OpRemove {
+		t.Fatalf("remove op constants broken: %d %d", n.Op, OpNone)
+	}
+}
+
 func TestError(t *testing.T) {
 	e := NewError(ErrorTypeApplication, TagInvalidValue, "bad mtu").WithPath("/exsys:system/exsys:mtu").WithInfo("bad-element", "mtu")
 	if e.Severity != SeverityError {

@@ -14,9 +14,10 @@ build:
 test:
 	$(GO) test ./...
 
-# Reproducible benchmark-harness self-test with dummy binaries (no protocol stack).
+# Reproducible benchmark-harness self-test (dummy binaries) and seed contract test.
 test-harness:
 	python3 bench/test_harness.py
+	python3 bench/test_seed.py
 
 vet:
 	$(GO) vet ./...
@@ -31,7 +32,7 @@ bench: build
 check: test test-harness vet
 
 fmt:
-	gofmt -w cmd internal pkg bench models
+	gofmt -w cmd internal pkg bench models e2e
 
 clean:
 	rm -rf bin

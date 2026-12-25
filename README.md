@@ -85,7 +85,7 @@ defer node.Close(context.Background())
 ```sh
 make build        # bin/lighty + bin/lighty-bench
 make test         # go test ./... (unit/contract tests; e2e is behind -tags=e2e)
-make test-harness # python3 bench/test_harness.py (reproducible harness self-test)
+make test-harness # python3 bench/test_harness.py + bench/test_seed.py (reproducible; 8+4 cases)
 make vet          # go vet ./...
 make e2e          # go test -tags=e2e ./e2e/... (black-box; requires build)
 make bench        # build + bash scripts/bench.sh

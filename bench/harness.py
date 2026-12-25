@@ -38,7 +38,17 @@ Measurement definitions (also documented in docs/ARCH.md):
 
 Before load runs the harness PUTs bench/data/seed.json (or BENCH_SEED_JSON) to
 BENCH_SEED_PATH (default /restconf/data/example-system:system) using HTTP Basic
-auth so both protocols serve a realistic payload.
+auth so both protocols serve a realistic payload (the committed seed has the
+mandatory hostname and 32 interfaces; see bench/test_seed.py).
+
+Strict output validation (fail without METRIC lines on any violation):
+  - server stdout before READY must be empty; READY must match the exact line
+    "LIGHTY READY" (any other line, including an empty line, fails at once);
+  - `yang validate` stdout must be exactly one line matching
+    "OK modules=<n> module-set-id=<64 lowercase hex>" (warm-up and every run);
+  - loadgen stdout must be exactly one line matching
+    "rps=<float> ok=<n> errors=<n> seconds=<s>" with ok>0, errors==0, rps>0,
+    seconds>0 (checked even when the process exits 0).
 
 Environment tunables are listed in bench/README.md. LIGHTY_BIN and LOADGEN_BIN
 override the binary paths (used for harness self-tests).
@@ -199,26 +209,27 @@ def start_server():
                 continue
             if line is None:
                 break
-            # Contract: readiness is exactly the line "LIGHTY READY" (no
-            # surrounding whitespace, no other stdout content).
+            # Contract: stdout before READY must be empty, and readiness is
+            # exactly the line "LIGHTY READY" (no surrounding whitespace, no
+            # other stdout content). Any other line (including an empty line)
+            # is a contract violation and fails immediately.
             if line == "LIGHTY READY":
                 startup_ms = (time.monotonic() - t0) * 1000.0
                 break
+            raise RuntimeError(f"unexpected stdout line before LIGHTY READY: {line!r}")
         if startup_ms is None:
-            # Failure: make sure the child is gone and report its output.
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=5)
-            time.sleep(0.1)
-            tail = "\n".join(stderr_lines[-20:])
             raise RuntimeError(
                 f"server did not print LIGHTY READY within {READY_TIMEOUT:.1f}s "
-                f"(exit={proc.poll()})\nstderr:\n{tail}"
+                f"(exit={proc.poll()})"
             )
-    except Exception:
+    except Exception as exc:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+        time.sleep(0.05)
+        tail = "\n".join(stderr_lines[-20:])
+        if isinstance(exc, RuntimeError):
+            raise RuntimeError(f"{exc}\nstderr:\n{tail}") from None
         raise
 
     sp = ServerProc(proc, startup_ms)
@@ -246,25 +257,43 @@ def measure_binary_mb():
         raise RuntimeError(f"cannot stat {LIGHTY_BIN}: {e}")
 
 
+# Contract line: OK modules=<n> module-set-id=<64 lowercase hex>.
+OK_RE = re.compile(r"OK modules=([0-9]+) module-set-id=([0-9a-f]{64})")
+
+
+def validate_yang_output(cmd, r, phase):
+    if r.returncode != 0:
+        raise RuntimeError(
+            f"`{' '.join(cmd)}` failed during {phase} (exit {r.returncode}): "
+            f"{r.stderr.strip() or r.stdout.strip()}"
+        )
+    lines = r.stdout.splitlines()
+    if len(lines) != 1:
+        raise RuntimeError(
+            f"`{' '.join(cmd)}` {phase} stdout must be exactly one line "
+            f"'OK modules=<n> module-set-id=<64 hex>', got {r.stdout!r}"
+        )
+    m = OK_RE.fullmatch(lines[0])
+    if not m:
+        raise RuntimeError(
+            f"`{' '.join(cmd)}` {phase} stdout does not match "
+            f"'OK modules=<n> module-set-id=<64 hex>': {lines[0]!r}"
+        )
+    if int(m.group(1)) <= 0:
+        raise RuntimeError(f"`{' '.join(cmd)}` {phase} reported 0 modules")
+
+
 def measure_yang_parse_ms():
     cmd = [LIGHTY_BIN, "yang", "validate", "--models", MODELS_DIR]
-    # One warm-up invocation (not measured).
+    # One warm-up invocation (not measured), validated like measured runs.
     warm = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
-    if warm.returncode != 0:
-        raise RuntimeError(
-            f"`{' '.join(cmd)}` failed during warm-up (exit {warm.returncode}): "
-            f"{warm.stderr.strip() or warm.stdout.strip()}"
-        )
+    validate_yang_output(cmd, warm, "warm-up")
     samples = []
     for _ in range(REPEAT):
         t0 = time.monotonic()
         r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
         ms = (time.monotonic() - t0) * 1000.0
-        if r.returncode != 0:
-            raise RuntimeError(
-                f"`{' '.join(cmd)}` failed (exit {r.returncode}): "
-                f"{r.stderr.strip() or r.stdout.strip()}"
-            )
+        validate_yang_output(cmd, r, "measurement")
         samples.append(ms)
     return median(samples)
 
@@ -319,7 +348,10 @@ def put_seed():
     log(f"seeded {SEED_PATH} ({len(body)} bytes) -> HTTP {status}")
 
 
-RPS_RE = re.compile(r"rps=([0-9]+(?:\.[0-9]+)?)")
+# Contract line: rps=<float> ok=<n> errors=<n> seconds=<s>
+LOADGEN_RE = re.compile(
+    r"rps=([0-9]+(?:\.[0-9]+)?) ok=([0-9]+) errors=([0-9]+) seconds=([0-9]+(?:\.[0-9]+)?)"
+)
 
 
 def run_loadgen(protocol):
@@ -350,18 +382,30 @@ def run_loadgen(protocol):
             f"loadgen {protocol} failed (exit {r.returncode})\n"
             f"stdout: {r.stdout.strip()}\nstderr: {r.stderr.strip()}"
         )
-    m = None
-    result_line = ""
-    for line in reversed(r.stdout.strip().splitlines()):
-        m = RPS_RE.search(line)
-        if m:
-            result_line = line.strip()
-            break
+    lines = r.stdout.splitlines()
+    if len(lines) != 1:
+        raise RuntimeError(
+            f"loadgen {protocol} stdout must be exactly one line "
+            f"'rps=<float> ok=<n> errors=<n> seconds=<s>', got {r.stdout!r}"
+        )
+    result_line = lines[0]
+    m = LOADGEN_RE.fullmatch(result_line)
     if not m:
-        raise RuntimeError(f"loadgen {protocol} produced no rps= line: {r.stdout.strip()!r}")
+        raise RuntimeError(
+            f"loadgen {protocol} stdout does not match "
+            f"'rps=<float> ok=<n> errors=<n> seconds=<s>': {result_line!r}"
+        )
+    rps = float(m.group(1))
+    ok = int(m.group(2))
+    errors = int(m.group(3))
+    seconds = float(m.group(4))
+    if errors != 0:
+        raise RuntimeError(f"loadgen {protocol} reported errors={errors}: {result_line}")
+    if ok <= 0 or rps <= 0 or seconds <= 0:
+        raise RuntimeError(f"loadgen {protocol} reported invalid counters: {result_line}")
     # Keep ok/errors/seconds visible in diagnostics for per-run auditability.
     log(f"loadgen {protocol}: {result_line}")
-    return float(m.group(1))
+    return rps
 
 
 def measure_load():
