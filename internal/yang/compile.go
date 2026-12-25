@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -100,6 +101,14 @@ type compiler struct {
 	identityStmt   map[model.QName]*Stmt
 	activeGroups   map[*Stmt]bool
 	extensions     map[model.QName]*Extension
+	patterns       [24]patternCacheEntry
+	patternN       int
+}
+
+type patternCacheEntry struct {
+	arg string
+	re  *regexp.Regexp
+	err error
 }
 
 func newCompiler() *compiler {
@@ -126,8 +135,8 @@ func newCompiler() *compiler {
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
-func (c *compiler) errAt(ctx *modCtx, line, col int, path, format string, args ...any) *Error {
-	e := &Error{Line: line, Col: col, Path: path, Msg: fmt.Sprintf(format, args...)}
+func (c *compiler) errAt(ctx *modCtx, line, col int32, path, format string, args ...any) *Error {
+	e := &Error{Line: int(line), Col: int(col), Path: path, Msg: fmt.Sprintf(format, args...)}
 	if ctx != nil {
 		e.Module = ctx.name
 		e.Origin = ctx.origin
@@ -1348,7 +1357,7 @@ func (c *compiler) buildLeaf(parent *model.SchemaNode, sc *scope, st *Stmt, inhe
 		}
 		c.singleDefault[node] = &defaultTask{
 			lexical: defStmt.Arg, moduleName: defStmt.ctx.name,
-			prefixes: defStmt.ctx.prefixes, line: defStmt.Line, col: defStmt.Col, origin: defStmt.ctx.origin,
+			prefixes: defStmt.ctx.prefixes, line: int(defStmt.Line), col: int(defStmt.Col), origin: defStmt.ctx.origin,
 			explicit: true,
 		}
 		if node.Mandatory {
@@ -1437,7 +1446,7 @@ func (c *compiler) buildLeafList(parent *model.SchemaNode, sc *scope, st *Stmt, 
 			}
 			c.listDefaults[node] = append(c.listDefaults[node], &defaultTask{
 				lexical: ds.Arg, moduleName: ds.ctx.name, prefixes: ds.ctx.prefixes,
-				line: ds.Line, col: ds.Col, origin: ds.ctx.origin, explicit: true,
+				line: int(ds.Line), col: int(ds.Col), origin: ds.ctx.origin, explicit: true,
 			})
 		}
 	}
@@ -1984,7 +1993,7 @@ func (c *compiler) applyRefine(target *model.SchemaNode, ref *Stmt) *Error {
 			case model.SchemaLeaf:
 				c.singleDefault[target] = &defaultTask{
 					lexical: ch.Arg, moduleName: ch.ctx.name, prefixes: ch.ctx.prefixes,
-					line: ch.Line, col: ch.Col, origin: ch.ctx.origin, explicit: true,
+					line: int(ch.Line), col: int(ch.Col), origin: ch.ctx.origin, explicit: true,
 				}
 			case model.SchemaLeafList:
 				if verr := c.versionCheck1_1(ch, path, "leaf-list default"); verr != nil {
@@ -1992,7 +2001,7 @@ func (c *compiler) applyRefine(target *model.SchemaNode, ref *Stmt) *Error {
 				}
 				c.listDefaults[target] = []*defaultTask{{
 					lexical: ch.Arg, moduleName: ch.ctx.name, prefixes: ch.ctx.prefixes,
-					line: ch.Line, col: ch.Col, origin: ch.ctx.origin, explicit: true,
+					line: int(ch.Line), col: int(ch.Col), origin: ch.ctx.origin, explicit: true,
 				}}
 			default:
 				return stmtErr(ch, path, "default cannot refine a %s", target.Kind)

@@ -124,7 +124,7 @@ type Node struct {
 	immutable  bool
 	ordered    atomic.Pointer[orderedKids]
 	jsonScalar atomic.Pointer[scalarCache]
-	xmlText    atomic.Pointer[scalarCache]
+	xmlElem    atomic.Pointer[scalarCache]
 	scoped     atomic.Pointer[ScopePrefixCache]
 }
 
@@ -203,24 +203,26 @@ func (n *Node) StoreJSONScalar(data []byte) []byte {
 	return data
 }
 
-// CachedXMLText returns cached XML-escaped leaf text, or nil.
-func (n *Node) CachedXMLText() []byte {
+// CachedXMLElement returns cached encoded XML bytes for a simple leaf
+// element, or nil.
+func (n *Node) CachedXMLElement() []byte {
 	if n == nil || !n.immutable {
 		return nil
 	}
-	if e := n.xmlText.Load(); e != nil {
+	if e := n.xmlElem.Load(); e != nil {
 		return e.data
 	}
 	return nil
 }
 
-// StoreXMLText caches data as escaped XML text and returns the winning bytes.
-func (n *Node) StoreXMLText(data []byte) []byte {
+// StoreXMLElement caches data as an encoded XML leaf element and returns the
+// winning bytes.
+func (n *Node) StoreXMLElement(data []byte) []byte {
 	e := &scalarCache{data: data}
-	if n.xmlText.CompareAndSwap(nil, e) {
+	if n.xmlElem.CompareAndSwap(nil, e) {
 		return data
 	}
-	if cur := n.xmlText.Load(); cur != nil {
+	if cur := n.xmlElem.Load(); cur != nil {
 		return cur.data
 	}
 	return data

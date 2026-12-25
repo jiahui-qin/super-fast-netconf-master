@@ -282,12 +282,10 @@ func validIdentifier(s string) bool {
 	return true
 }
 
-const stmtChunk = 128
-
 type parser struct {
 	l     *lexer
 	tok   token
-	arena []Stmt // current statement chunk; chunks are never reallocated
+	arena []Stmt // statement storage for one source file; never reallocated
 }
 
 func (p *parser) advance() *Error {
@@ -305,7 +303,11 @@ func parseSource(origin, src string) (*Stmt, *Error) {
 	if strings.HasPrefix(src, "\xef\xbb\xbf") {
 		src = src[3:]
 	}
-	p := &parser{l: newLexer(origin, src)}
+	// Every statement is terminated by ';' or '{'; count those bytes quickly
+	// (semicolons/braces inside strings/comments only over-estimate) so the
+	// statement arena is one exact-ish allocation.
+	est := strings.Count(src, ";") + strings.Count(src, "{")
+	p := &parser{l: newLexer(origin, src), arena: make([]Stmt, 0, est)}
 	if err := p.advance(); err != nil {
 		return nil, err
 	}
@@ -344,11 +346,13 @@ func (p *parser) parseStmt() (*Stmt, *Error) {
 	if !validKeyword(p.tok.text) {
 		return nil, parseErr(p.l.origin, p.tok.line, p.tok.col, "invalid statement keyword %q", p.tok.text)
 	}
-	if len(p.arena) == cap(p.arena) {
-		p.arena = make([]Stmt, 0, stmtChunk)
+	var st *Stmt
+	if len(p.arena) < cap(p.arena) {
+		p.arena = append(p.arena, Stmt{Keyword: p.tok.text, Line: int32(p.tok.line), Col: int32(p.tok.col)})
+		st = &p.arena[len(p.arena)-1]
+	} else {
+		st = &Stmt{Keyword: p.tok.text, Line: int32(p.tok.line), Col: int32(p.tok.col)}
 	}
-	p.arena = append(p.arena, Stmt{Keyword: p.tok.text, Line: p.tok.line, Col: p.tok.col})
-	st := &p.arena[len(p.arena)-1]
 	if err := p.advance(); err != nil {
 		return nil, err
 	}
@@ -371,7 +375,7 @@ func (p *parser) parseStmt() (*Stmt, *Error) {
 		}
 		for p.tok.kind != tokRBrace {
 			if p.tok.kind == tokEOF {
-				return nil, parseErr(p.l.origin, st.Line, st.Col, "unterminated block for statement %q", st.Keyword)
+				return nil, parseErr(p.l.origin, int(st.Line), int(st.Col), "unterminated block for statement %q", st.Keyword)
 			}
 			child, err := p.parseStmt()
 			if err != nil {

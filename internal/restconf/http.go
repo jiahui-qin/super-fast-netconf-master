@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"lighty-go/internal/model"
 )
@@ -265,13 +267,59 @@ func readBody(r *http.Request) ([]byte, *model.Error) {
 	return b, nil
 }
 
+var (
+	ctJSONHeader = []string{MediaTypeJSON}
+	ctXMLHeader  = []string{MediaTypeXML}
+
+	lastDate atomic.Pointer[cachedHeader]
+	lastLen  atomic.Pointer[cachedHeader]
+)
+
+type cachedHeader struct {
+	n    int64
+	vals []string
+}
+
+// dateHeader returns a shared Date header value refreshed once per second.
+func dateHeader() []string {
+	now := time.Now()
+	sec := now.Unix()
+	if e := lastDate.Load(); e != nil && e.n == sec {
+		return e.vals
+	}
+	vals := []string{now.UTC().Format(http.TimeFormat)}
+	lastDate.Store(&cachedHeader{n: sec, vals: vals})
+	return vals
+}
+
+// lengthHeader returns a shared Content-Length header value for n, reusing the
+// previous formatting when consecutive responses have the same size.
+func lengthHeader(n int) []string {
+	n64 := int64(n)
+	if e := lastLen.Load(); e != nil && e.n == n64 {
+		return e.vals
+	}
+	vals := []string{itoa(n)}
+	lastLen.Store(&cachedHeader{n: n64, vals: vals})
+	return vals
+}
+
 func writeBytes(w http.ResponseWriter, contentType string, status int, body []byte) {
+	h := w.Header()
 	if contentType != "" {
-		w.Header().Set("Content-Type", contentType)
+		switch contentType {
+		case MediaTypeJSON:
+			h["Content-Type"] = ctJSONHeader
+		case MediaTypeXML:
+			h["Content-Type"] = ctXMLHeader
+		default:
+			h["Content-Type"] = []string{contentType}
+		}
 	}
 	if status != http.StatusNoContent && status != http.StatusNotModified {
-		w.Header().Set("Content-Length", itoa(len(body)))
+		h["Content-Length"] = lengthHeader(len(body))
 	}
+	h["Date"] = dateHeader()
 	w.WriteHeader(status)
 	if len(body) > 0 {
 		_, _ = w.Write(body)

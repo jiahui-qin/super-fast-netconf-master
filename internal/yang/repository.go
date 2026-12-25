@@ -30,7 +30,7 @@ type fileUnit struct {
 func unitErr(u *fileUnit, s *Stmt, format string, args ...any) *Error {
 	e := &Error{Origin: u.origin, Module: u.name, Msg: fmt.Sprintf(format, args...)}
 	if s != nil {
-		e.Line, e.Col = s.Line, s.Col
+		e.Line, e.Col = int(s.Line), int(s.Col)
 	}
 	return e
 }
@@ -51,10 +51,10 @@ func parseUnitBytes(origin string, b []byte, fromDir bool) (*fileUnit, *Error) {
 		return nil, err
 	}
 	if stmt.Keyword != "module" && stmt.Keyword != "submodule" {
-		return nil, parseErr(origin, stmt.Line, stmt.Col, "expected module or submodule, got %q", stmt.Keyword)
+		return nil, parseErr(origin, int(stmt.Line), int(stmt.Col), "expected module or submodule, got %q", stmt.Keyword)
 	}
 	if !stmt.HasArg || !validIdentifier(stmt.Arg) {
-		return nil, parseErr(origin, stmt.Line, stmt.Col, "invalid %s name %q", stmt.Keyword, stmt.Arg)
+		return nil, parseErr(origin, int(stmt.Line), int(stmt.Col), "invalid %s name %q", stmt.Keyword, stmt.Arg)
 	}
 	sum := sha256.Sum256(b)
 	u := &fileUnit{
@@ -71,7 +71,6 @@ func parseUnitBytes(origin string, b []byte, fromDir bool) (*fileUnit, *Error) {
 			u.revision = r.Arg
 		}
 	}
-	setUnit(stmt, u)
 	return u, nil
 }
 
@@ -356,7 +355,7 @@ func selectActive(mods, subs map[string]map[string]*fileUnit) (map[string]*fileU
 					if !rd.HasArg || rd.Arg == "" {
 						return nil, nil, unitErr(unit, rd, "invalid revision-date for import %q", imp.Arg)
 					}
-					where := unit.origin + " line " + strconv.Itoa(imp.Line)
+					where := unit.origin + " line " + strconv.Itoa(int(imp.Line))
 					if prev, ok := pins[imp.Arg]; ok {
 						if prev.rev != rd.Arg {
 							return nil, nil, unitErr(unit, imp,

@@ -26,6 +26,7 @@ type Codec struct {
 	modByNS   map[string]*model.Module
 	kids      map[*model.SchemaNode]*childOrder
 	kidsOnce  sync.Once
+	modOnce   sync.Once
 }
 
 // childOrderFor returns the precomputed ordered data children for def,
@@ -98,10 +99,14 @@ func buildChildOrder(def *model.SchemaNode) *childOrder {
 
 // New returns a Codec bound to schema.
 func New(schema *model.Schema) *Codec {
-	c := &Codec{schema: schema}
-	if schema == nil {
-		return c
+	return &Codec{schema: schema}
+}
+
+func (c *Codec) buildModuleIndex() {
+	if c == nil || c.schema == nil {
+		return
 	}
+	schema := c.schema
 	c.modByName = make(map[string]*model.Module, len(schema.Modules)+len(schema.ModuleIndex))
 	for _, m := range schema.Modules {
 		if m != nil {
@@ -135,7 +140,6 @@ func New(schema *model.Schema) *Codec {
 			}
 		}
 	}
-	return c
 }
 
 func (c *Codec) buildChildOrders() {

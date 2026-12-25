@@ -38,6 +38,7 @@ func (c *Codec) moduleInfo(name string) *model.Module {
 	if c == nil || name == "" {
 		return nil
 	}
+	c.modOnce.Do(c.buildModuleIndex)
 	if m := c.modByName[name]; m != nil {
 		return m
 	}
@@ -51,6 +52,7 @@ func (c *Codec) moduleForNS(ns string) *model.Module {
 	if c == nil {
 		return nil
 	}
+	c.modOnce.Do(c.buildModuleIndex)
 	if m := c.modByNS[ns]; m != nil {
 		return m
 	}

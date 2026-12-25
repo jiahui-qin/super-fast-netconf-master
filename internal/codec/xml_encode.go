@@ -857,6 +857,24 @@ func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v mo
 		switch v.Kind {
 		case model.KindEmpty, model.KindIdentityRef, model.KindInstanceID:
 		default:
+			if leafNode != nil && leafNode.Immutable() && qname.Module == e.defaultMod && qname.Name == leafNode.QName.Name {
+				if b := leafNode.CachedXMLElement(); b != nil {
+					e.buf = append(e.buf, b...)
+					return nil
+				}
+				start := len(e.buf)
+				e.buf = append(e.buf, '<')
+				e.buf = append(e.buf, qname.Name...)
+				e.buf = append(e.buf, '>')
+				e.buf = appendXMLText(e.buf, v.Str)
+				e.buf = append(e.buf, "</"...)
+				e.buf = append(e.buf, qname.Name...)
+				e.buf = append(e.buf, '>')
+				cp := make([]byte, len(e.buf)-start)
+				copy(cp, e.buf[start:])
+				leafNode.StoreXMLElement(cp)
+				return nil
+			}
 			ns := e.defaultNS
 			if qname.Module != e.defaultMod {
 				var err *model.Error
@@ -873,19 +891,7 @@ func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v mo
 				e.buf = append(e.buf, '"')
 			}
 			e.buf = append(e.buf, '>')
-			if leafNode != nil && leafNode.Immutable() {
-				if b := leafNode.CachedXMLText(); b != nil {
-					e.buf = append(e.buf, b...)
-				} else {
-					start := len(e.buf)
-					e.buf = appendXMLText(e.buf, v.Str)
-					cp := make([]byte, len(e.buf)-start)
-					copy(cp, e.buf[start:])
-					leafNode.StoreXMLText(cp)
-				}
-			} else {
-				e.buf = appendXMLText(e.buf, v.Str)
-			}
+			e.buf = appendXMLText(e.buf, v.Str)
 			e.buf = append(e.buf, "</"...)
 			e.buf = append(e.buf, qname.Name...)
 			e.buf = append(e.buf, '>')
@@ -915,13 +921,16 @@ func (e *xmlEncoder) emitLeafText(qname model.QName, def *model.SchemaNode, v mo
 			return model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
 				fmt.Sprintf("codec: module %q has no XML namespace", mod))
 		}
-		p := moduleXMLPrefix(m)
+		p := ""
 		hoisted := false
 		if e.opts.ScopePrefixes {
 			if hp, ok := e.hoistedPrefix(mod); ok {
 				p = hp
 				hoisted = true
 			}
+		}
+		if !hoisted {
+			p = moduleXMLPrefix(m)
 		}
 		e.scratch = e.scratch[:0]
 		e.scratch = append(e.scratch, p...)

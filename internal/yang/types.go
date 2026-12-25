@@ -168,7 +168,7 @@ func (c *compiler) resolveTypedef(decl *typedefDecl, path string) (*typeSpec, *E
 		spec.hasDefault = true
 		spec.defaultLex = defStmt.Arg
 		spec.defaultCtx = defStmt.ctx
-		spec.defaultLine = defStmt.Line
+		spec.defaultLine = int(defStmt.Line)
 	}
 	decl.tmpl = spec
 	return spec, nil
@@ -206,7 +206,7 @@ func (c *compiler) buildBuiltinType(sc *scope, st *Stmt, name, path string) (*ty
 			return nil, err
 		}
 		for _, pat := range st.children("pattern") {
-			p, perr := compilePattern(pat, path)
+			p, perr := c.compilePattern(pat, path)
 			if perr != nil {
 				return nil, perr
 			}
@@ -350,7 +350,7 @@ func (c *compiler) buildBuiltinType(sc *scope, st *Stmt, name, path string) (*ty
 		t.LeafRefPath = lp.String()
 		c.typeMeta[t] = &typeMeta{
 			rawPath: paths[0].Arg, normPath: t.LeafRefPath,
-			line: paths[0].Line, col: paths[0].Col, ctx: paths[0].ctx,
+			line: int(paths[0].Line), col: int(paths[0].Col), ctx: paths[0].ctx,
 		}
 		if reqs := st.children("require-instance"); len(reqs) > 0 {
 			if verr := c.versionCheck1_1(reqs[0], path, "leafref require-instance"); verr != nil {
@@ -513,7 +513,7 @@ func (c *compiler) parseEnums(t *model.Type, st *Stmt, path string) *Error {
 	return nil
 }
 
-func compilePattern(pat *Stmt, path string) (model.Pattern, *Error) {
+func (c *compiler) compilePattern(pat *Stmt, path string) (model.Pattern, *Error) {
 	if !pat.HasArg {
 		return model.Pattern{}, stmtErr(pat, path, "pattern requires a regular expression argument")
 	}
@@ -537,11 +537,28 @@ func compilePattern(pat *Stmt, path string) (model.Pattern, *Error) {
 		}
 	}
 	expr := "^(?:" + pat.Arg + ")$"
-	re, err := regexp.Compile(expr)
-	if err != nil {
-		return model.Pattern{}, stmtErr(pat, path, "invalid pattern %q: %v", pat.Arg, err)
+	re, rerr := c.cachedCompile(expr, pat.Arg)
+	if rerr != nil {
+		return model.Pattern{}, stmtErr(pat, path, "invalid pattern %q: %v", pat.Arg, rerr)
 	}
 	return model.Pattern{Expr: expr, Re: re, Inverted: inverted}, nil
+}
+
+// cachedCompile avoids recompiling identical pattern expressions within one
+// load (for example typedefs that repeat the same IPv6 pattern), using an
+// inline fixed-size cache to avoid extra heap allocations.
+func (c *compiler) cachedCompile(expr, arg string) (*regexp.Regexp, error) {
+	for i := 0; i < c.patternN; i++ {
+		if c.patterns[i].arg == arg {
+			return c.patterns[i].re, c.patterns[i].err
+		}
+	}
+	re, err := regexp.Compile(expr)
+	if c.patternN < len(c.patterns) {
+		c.patterns[c.patternN] = patternCacheEntry{arg: arg, re: re, err: err}
+		c.patternN++
+	}
+	return re, err
 }
 
 func (c *compiler) applyTypeRestrictions(spec *typeSpec, st *Stmt, path string, derived bool) *Error {
@@ -581,7 +598,7 @@ func (c *compiler) applyTypeRestrictions(spec *typeSpec, st *Stmt, path string, 
 			if t.Kind != model.TypeString {
 				return stmtErr(ch, path, "pattern restriction is not valid for type %s", t.Kind)
 			}
-			p, perr := compilePattern(ch, path)
+			p, perr := c.compilePattern(ch, path)
 			if perr != nil {
 				return perr
 			}

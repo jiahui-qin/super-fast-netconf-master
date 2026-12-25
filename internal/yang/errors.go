@@ -55,14 +55,10 @@ func parseErr(origin string, line, col int, format string, args ...any) *Error {
 }
 
 func stmtErr(s *Stmt, path, format string, args ...any) *Error {
-	e := &Error{Line: s.Line, Col: s.Col, Path: path, Msg: fmt.Sprintf(format, args...)}
+	e := &Error{Line: int(s.Line), Col: int(s.Col), Path: path, Msg: fmt.Sprintf(format, args...)}
 	if s.ctx != nil {
 		e.Module = s.ctx.name
 		e.Origin = s.ctx.origin
-	}
-	if e.Module == "" && s.unit != nil {
-		e.Module = s.unit.name
-		e.Origin = s.unit.origin
 	}
 	return e
 }

@@ -31,10 +31,7 @@ type pathCache struct {
 }
 
 func (c *pathCache) init(max int) {
-	c.mu.Lock()
-	c.m = make(map[string]*parsedPath, 64)
 	c.max = max
-	c.mu.Unlock()
 }
 
 func (c *pathCache) get(raw string) *parsedPath {

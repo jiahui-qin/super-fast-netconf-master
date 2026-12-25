@@ -6,14 +6,13 @@ type Stmt struct {
 	Keyword  string
 	Arg      string
 	HasArg   bool
-	Line     int
-	Col      int
+	Line     int32
+	Col      int32
 	Children []*Stmt
 
-	// Set during module loading/compilation: the unit the statement came from
-	// and the module context used to resolve prefixes and node namespaces.
-	unit *fileUnit
-	ctx  *modCtx
+	// Set during module loading/compilation: the module context used to
+	// resolve prefixes and node namespaces.
+	ctx *modCtx
 }
 
 // first returns the first direct child whose keyword equals kw, or nil.
@@ -61,15 +60,5 @@ func setCtx(s *Stmt, ctx *modCtx) {
 	s.ctx = ctx
 	for _, c := range s.Children {
 		setCtx(c, ctx)
-	}
-}
-
-func setUnit(s *Stmt, u *fileUnit) {
-	if s == nil {
-		return
-	}
-	s.unit = u
-	for _, c := range s.Children {
-		setUnit(c, u)
 	}
 }
