@@ -9,7 +9,7 @@ Runnable examples and sample data for lighty-go.
 | `restconf.sh` | curl walkthrough: host-meta, PUT/GET/DELETE data, list entry, `content=nonconfig` yang-library and netconf-state. `bash examples/restconf.sh`. |
 | `data/example-system.json` | Sample `example-system` configuration (RFC 7951 JSON) used by `restconf.sh`. |
 | `data/example-device.json` | Sample `example-device` configuration (typedef, list/key, leaf-list, choice, identityref). |
-| `config.json` | Reference mapping of `lighty.Config` fields / builder options (`WithModels`, `WithNetconfAddr`, `WithRestconfAddr`, `WithCredentials`, `WithHostKeyPath`, `WithDisableAuth`). The CLI itself is flag-only (docs/ARCH.md §11). |
+| `config.json` | Reference mapping of `lighty.Config` fields / builder options (`WithModels`, `WithNetconfAddr`, `WithRestconfAddr`, `WithCredentials`, `WithHostKeyPath`, `WithDisableAuth`). `"models": []` means embedded models only (no extra directories); `--models` / `WithModels` are optional. The CLI itself is flag-only (docs/ARCH.md §11). |
 
 The example YANG models live in `models/examples/`; standard models in
 `models/std/`.

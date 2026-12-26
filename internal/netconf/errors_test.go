@@ -1,12 +1,15 @@
 package netconf
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"lighty-go/internal/model"
 )
@@ -252,5 +255,81 @@ func TestMalformedChunkFrameClosesSession(t *testing.T) {
 	c.writeAll([]byte("\n#0\n\n##\n"))
 	if _, err := c.readMessage(3 * time.Second); err == nil {
 		t.Fatal("session still open after malformed chunk frame")
+	}
+}
+
+func TestAdmissionPhaseTimeoutsReleaseSlots(t *testing.T) {
+	oldHandshake, oldChannel := sshHandshakeTimeout, channelOpenTimeout
+	sshHandshakeTimeout = 200 * time.Millisecond
+	channelOpenTimeout = 150 * time.Millisecond
+	t.Cleanup(func() {
+		sshHandshakeTimeout = oldHandshake
+		channelOpenTimeout = oldChannel
+	})
+	ts := startTestServer(t, nil)
+	pendingCount := func() int {
+		ts.srv.mu.Lock()
+		defer ts.srv.mu.Unlock()
+		return ts.srv.pending
+	}
+	sessionCount := func() int {
+		ts.srv.mu.Lock()
+		defer ts.srv.mu.Unlock()
+		return len(ts.srv.sessions)
+	}
+
+	// A silent TCP connection is dropped after sshHandshakeTimeout and frees
+	// its pending slot.
+	raw, err := net.DialTimeout("tcp", ts.addr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial silent: %v", err)
+	}
+	defer raw.Close()
+	waitFor(t, 2*time.Second, func() bool { return pendingCount() == 1 }, "silent connection pending")
+	waitFor(t, 3*time.Second, func() bool { return pendingCount() == 0 }, "handshake timeout releases pending slot")
+
+	// Authenticated connection that never opens a channel is released.
+	conn, err := dialSSH(ts.addr, "admin", "admin")
+	if err != nil {
+		t.Fatalf("dial no-channel: %v", err)
+	}
+	defer conn.Close()
+	waitFor(t, 2*time.Second, func() bool { return sessionCount() == 1 }, "no-channel session registered")
+	waitFor(t, 3*time.Second, func() bool { return sessionCount() == 0 }, "channel timeout releases session")
+
+	// Connection that opens a channel but never requests subsystem/shell/exec
+	// is also released.
+	conn2, err := dialSSH(ts.addr, "admin", "admin")
+	if err != nil {
+		t.Fatalf("dial no-request: %v", err)
+	}
+	defer conn2.Close()
+	ch, reqs, err := conn2.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatalf("open channel: %v", err)
+	}
+	go ssh.DiscardRequests(reqs)
+	waitFor(t, 2*time.Second, func() bool { return sessionCount() == 1 }, "channel-no-request session registered")
+	waitFor(t, 3*time.Second, func() bool { return sessionCount() == 0 }, "channel request timeout releases session")
+	_ = ch.Close()
+
+	// The server remains usable for real sessions.
+	c := ts.newClient(t, true)
+	c.closeSession()
+}
+
+func TestParseXMLRejectsExcessiveNodeCount(t *testing.T) {
+	var doc bytes.Buffer
+	doc.WriteString("<r>")
+	for i := 0; i < maxXMLNodes; i++ {
+		doc.WriteString("<a/>")
+	}
+	doc.WriteString("</r>")
+	start := time.Now()
+	if _, err := parseXML(doc.Bytes()); err == nil || !strings.Contains(err.Error(), "maximum") {
+		t.Fatalf("parseXML(%d elements) err = %v, want node-limit error", maxXMLNodes+1, err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("oversized XML rejection took %s", d)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"io"
+	"sort"
 
 	"lighty-go/internal/api"
 	"lighty-go/internal/model"
@@ -304,6 +305,12 @@ func (d *xmlDec) decodeElement(start xml.StartElement, scope XMLNamespaceScope, 
 		if err := d.parseChildren(entry, def, scope, start.Name); err != nil {
 			return nil, err
 		}
+		// An empty list element carrying nc:operation addresses the list
+		// collection itself (for example <interface nc:operation="delete"/>);
+		// a non-empty element is a single entry payload.
+		if len(entry.Children) == 0 && op != model.OpNone {
+			return &model.Node{Kind: model.NodeList, QName: def.QName, Def: def, Op: op}, nil
+		}
 		list := &model.Node{Kind: model.NodeList, QName: def.QName, Def: def}
 		list.Entries = append(list.Entries, entry)
 		return list, nil
@@ -311,6 +318,12 @@ func (d *xmlDec) decodeElement(start xml.StartElement, scope XMLNamespaceScope, 
 		lex, err := d.readText(start.Name)
 		if err != nil {
 			return nil, err
+		}
+		// For delete/remove the payload value is irrelevant (datastore only
+		// needs the target path), so <leaf nc:operation="delete"/> works for
+		// every type without lexical parsing.
+		if op == model.OpDelete || op == model.OpRemove {
+			return &model.Node{Kind: model.NodeLeaf, QName: def.QName, Def: def, Op: op}, nil
 		}
 		v, verr := d.parseLexical(def, lex, scope)
 		if verr != nil {
@@ -321,6 +334,12 @@ func (d *xmlDec) decodeElement(start xml.StartElement, scope XMLNamespaceScope, 
 		lex, err := d.readText(start.Name)
 		if err != nil {
 			return nil, err
+		}
+		// Empty <leaf-list nc:operation="delete|remove"/> addresses the whole
+		// leaf-list node; delete/remove without a value has no lexical value
+		// to parse.
+		if (op == model.OpDelete || op == model.OpRemove) && lex == "" {
+			return &model.Node{Kind: model.NodeLeafList, QName: def.QName, Def: def, Op: op}, nil
 		}
 		v, verr := d.parseLexical(def, lex, scope)
 		if verr != nil {
@@ -334,11 +353,21 @@ func (d *xmlDec) decodeElement(start xml.StartElement, scope XMLNamespaceScope, 
 			Values: []model.Value{v},
 		}
 		if d.opts.EditAttrs {
-			node.ValueOps = []model.EditOp{op}
+			if op == model.OpReplace {
+				// replace is a node-level operation on the leaf-list, not a
+				// per-value operation.
+				node.Op = model.OpReplace
+			} else {
+				node.ValueOps = []model.EditOp{op}
+			}
 		}
 		return node, nil
 	case model.SchemaAnyData, model.SchemaAnyXML:
-		raw, err := d.captureRaw(start.Name)
+		wrapperNS := ""
+		if m := d.c.moduleInfo(def.QName.Module); m != nil {
+			wrapperNS = m.Namespace
+		}
+		raw, err := d.captureRaw(start.Name, scope, wrapperNS)
 		if err != nil {
 			return nil, err
 		}
@@ -363,32 +392,52 @@ func (d *xmlDec) parseLexical(def *model.SchemaNode, lex string, scope XMLNamesp
 	if def.Type == nil {
 		return model.Value{}, d.appErr(model.TagOperationFailed, nil, "leaf %s has no type", def.QName)
 	}
-	lexical := lex
-	if eff, err := value.EffectiveType(def.Type); err == nil {
-		switch eff.Kind {
-		case model.TypeIdentityRef:
-			canon, rerr := ResolveIdentityRefXML(d.c.schema, scope, lexical)
-			if rerr != nil {
-				return model.Value{}, d.attachPath(rerr, nil)
-			}
-			lexical = canon
-		case model.TypeInstanceIdentifier:
-			canon, rerr := ResolveInstanceIDXML(d.c.schema, scope, lexical)
-			if rerr != nil {
-				return model.Value{}, d.attachPath(rerr, nil)
-			}
-			canon2, qerr := resolveInstanceIDQuotedValues(d.c.schema, scope, canon)
-			if qerr != nil {
-				return model.Value{}, d.attachPath(qerr, nil)
-			}
-			lexical = canon2
-		}
-	}
-	v, verr := value.Parse(d.c.schema, def.Type, lexical)
+	v, verr := parseValueXML(d.c.schema, def.Type, lex, scope)
 	if verr != nil {
 		return model.Value{}, d.attachPath(verr, nil)
 	}
 	return v, nil
+}
+
+// parseValueXML parses an XML lexical value, resolving XML prefixes for
+// identityref/instance-identifier both directly and inside union members
+// (including leafref -> union chains). Union members are tried in declaration
+// order with each member's XML-aware lexical rules.
+func parseValueXML(schema *model.Schema, t *model.Type, lex string, scope XMLNamespaceScope) (model.Value, *model.Error) {
+	eff, err := value.EffectiveType(t)
+	if err != nil {
+		return model.Value{}, err
+	}
+	switch eff.Kind {
+	case model.TypeUnion:
+		for _, m := range eff.Union {
+			if m == nil {
+				continue
+			}
+			if v, merr := parseValueXML(schema, m, lex, scope); merr == nil {
+				return v, nil
+			}
+		}
+		return model.Value{}, codecErr(model.TagInvalidValue, "value %q is not valid for any member of union type", lex)
+	case model.TypeIdentityRef:
+		canon, rerr := ResolveIdentityRefXML(schema, scope, lex)
+		if rerr != nil {
+			return model.Value{}, rerr
+		}
+		return value.Parse(schema, eff, canon)
+	case model.TypeInstanceIdentifier:
+		canon, rerr := ResolveInstanceIDXML(schema, scope, lex)
+		if rerr != nil {
+			return model.Value{}, rerr
+		}
+		canon2, qerr := resolveInstanceIDQuotedValues(schema, scope, canon)
+		if qerr != nil {
+			return model.Value{}, qerr
+		}
+		return value.Parse(schema, eff, canon2)
+	default:
+		return value.Parse(schema, eff, lex)
+	}
 }
 
 func (d *xmlDec) readText(start xml.Name) (string, *model.Error) {
@@ -418,9 +467,19 @@ func (d *xmlDec) readText(start xml.Name) (string, *model.Error) {
 	}
 }
 
-func (d *xmlDec) captureRaw(start xml.Name) ([]byte, *model.Error) {
+// captureRaw captures the inner XML of an anydata/anyxml element. Any prefix
+// or default-namespace binding that the inner content relied on from this
+// element or ancestors is injected onto each top-level inner element start tag
+// so the bytes remain self-contained and well-formed when re-encoded under the
+// anydata element's own default namespace.
+func (d *xmlDec) captureRaw(start xml.Name, scope XMLNamespaceScope, wrapperNS string) ([]byte, *model.Error) {
 	startInner := d.dec.InputOffset()
 	depth := 1
+	type declInsert struct {
+		pos   int
+		bytes []byte
+	}
+	var inserts []declInsert
 	for {
 		offBefore := d.dec.InputOffset()
 		tok, err := d.dec.Token()
@@ -432,6 +491,28 @@ func (d *xmlDec) captureRaw(start xml.Name) ([]byte, *model.Error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if depth == 1 {
+				if decls := anydataMissingDecls(scope, wrapperNS, t.Attr); len(decls) > 0 {
+					tagEnd := d.dec.InputOffset()
+					if tagEnd > offBefore && int(tagEnd) <= len(d.data) {
+						rel := int(offBefore - startInner)
+						segEnd := int(tagEnd - startInner)
+						if rel >= 0 && segEnd <= len(d.data)-int(startInner) && rel < segEnd {
+							seg := d.data[int(startInner)+rel : int(startInner)+segEnd]
+							pos := len(seg) - 1
+							for pos >= 0 && seg[pos] != '>' {
+								pos--
+							}
+							if pos > 0 && seg[pos-1] == '/' {
+								pos--
+							}
+							if pos >= 0 {
+								inserts = append(inserts, declInsert{pos: rel + pos, bytes: decls})
+							}
+						}
+					}
+				}
+			}
 			depth++
 		case xml.EndElement:
 			depth--
@@ -443,14 +524,72 @@ func (d *xmlDec) captureRaw(start xml.Name) ([]byte, *model.Error) {
 				if startInner < 0 || end < startInner || int(end) > len(d.data) {
 					return nil, d.syntaxErr(nil, "internal XML offset error while capturing anydata")
 				}
-				raw := make([]byte, int(end-startInner))
-				copy(raw, d.data[int(startInner):int(end)])
+				rawLen := int(end - startInner)
+				if len(inserts) == 0 {
+					raw := make([]byte, rawLen)
+					copy(raw, d.data[int(startInner):int(end)])
+					return raw, nil
+				}
+				sort.SliceStable(inserts, func(i, j int) bool { return inserts[i].pos < inserts[j].pos })
+				raw := make([]byte, 0, rawLen+64)
+				cur := 0
+				for _, ins := range inserts {
+					if ins.pos < cur || ins.pos > rawLen {
+						continue
+					}
+					raw = append(raw, d.data[int(startInner)+cur:int(startInner)+ins.pos]...)
+					raw = append(raw, ins.bytes...)
+					cur = ins.pos
+				}
+				raw = append(raw, d.data[int(startInner)+cur:int(end)]...)
 				return raw, nil
 			}
 		case xml.Directive:
 			return nil, d.syntaxErr(nil, "XML DTD declarations are not allowed")
 		}
 	}
+}
+
+// anydataMissingDecls builds the xmlns attributes that must be added to a
+// top-level inner anydata element so prefixes/default namespace from the
+// anydata element's original scope stay in effect after re-encoding.
+func anydataMissingDecls(scope XMLNamespaceScope, wrapperNS string, attrs []xml.Attr) []byte {
+	if len(scope) == 0 && wrapperNS == "" {
+		return nil
+	}
+	declared := make(map[string]bool, len(attrs))
+	for _, a := range attrs {
+		if a.Name.Space == "" && a.Name.Local == "xmlns" {
+			declared[""] = true
+		} else if a.Name.Space == "xmlns" && a.Name.Local != "xmlns" {
+			declared[a.Name.Local] = true
+		}
+	}
+	var b []byte
+	if orig := scope[""]; orig != wrapperNS && !declared[""] {
+		b = append(b, ` xmlns="`...)
+		b = appendXMLAttr(b, orig)
+		b = append(b, '"')
+	}
+	var prefixes []string
+	for p := range scope {
+		if p == "" || p == "xml" {
+			continue
+		}
+		prefixes = append(prefixes, p)
+	}
+	sort.Strings(prefixes)
+	for _, p := range prefixes {
+		if declared[p] {
+			continue
+		}
+		b = append(b, ` xmlns:`...)
+		b = append(b, p...)
+		b = append(b, `="`...)
+		b = appendXMLAttr(b, scope[p])
+		b = append(b, '"')
+	}
+	return b
 }
 
 func (d *xmlDec) parseChildren(node *model.Node, def *model.SchemaNode, scope XMLNamespaceScope, endName xml.Name) *model.Error {
@@ -515,6 +654,9 @@ func (d *xmlDec) addChild(parent *model.Node, def *model.SchemaNode, cn *model.N
 			parent.Children[def.QName] = list
 		}
 		if cn.Kind == model.NodeList {
+			if cn.Op != model.OpNone && list.Op == model.OpNone {
+				list.Op = cn.Op
+			}
 			list.Entries = append(list.Entries, cn.Entries...)
 		} else if cn.Kind == model.NodeListEntry {
 			list.Entries = append(list.Entries, cn)
@@ -528,11 +670,33 @@ func (d *xmlDec) addChild(parent *model.Node, def *model.SchemaNode, cn *model.N
 			ll = &model.Node{Kind: model.NodeLeafList, QName: def.QName, Def: def}
 			parent.Children[def.QName] = ll
 		}
+		prevLen := len(ll.Values)
 		ll.Values = append(ll.Values, cn.Values...)
 		if d.opts.EditAttrs {
-			if cn.ValueOps != nil {
+			// Node-level operations (replace) and per-value ValueOps may be
+			// mixed; keep ValueOps parallel to Values when it becomes non-nil.
+			ensureValueOps := func() {
+				if ll.ValueOps == nil && prevLen > 0 {
+					for i := 0; i < prevLen; i++ {
+						ll.ValueOps = append(ll.ValueOps, model.OpNone)
+					}
+				}
+			}
+			switch {
+			case cn.Op != model.OpNone:
+				if ll.Op == model.OpNone {
+					ll.Op = cn.Op
+				}
+				if ll.ValueOps != nil {
+					for range cn.Values {
+						ll.ValueOps = append(ll.ValueOps, model.OpNone)
+					}
+				}
+			case cn.ValueOps != nil:
+				ensureValueOps()
 				ll.ValueOps = append(ll.ValueOps, cn.ValueOps...)
-			} else {
+			default:
+				ensureValueOps()
 				for range cn.Values {
 					ll.ValueOps = append(ll.ValueOps, model.OpNone)
 				}

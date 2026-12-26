@@ -1,6 +1,6 @@
 # lighty-go 架构与契约（ARCH）
 
-- 状态：**第 4 轮：独立复核修复与契约闭合**（独立复核 8 条阻断/高/中项 + 风险项逐条解决；契约冻结；业务实现仍为 stub；新增 `SubtreeFilter`、`Node.ValueOps`、`PathStep.Position`、`OrderedBy`、RFC 7951 64-bit/decimal JSON 字符串规则、XML/RESTCONF 形态与 capabilities 单一来源）。
+- 状态：**已实现并集成**（全部运行时模块、SDK/CLI、e2e/bench 已落地；第 4 轮契约冻结内容保持有效；第 5+ 轮完成集成与第 10 轮审计修复：NETCONF 准入阶段超时、XML DOM 节点上限与 arena、EditAttrs 集合/leaf-list 节点级操作与空删除、anydata xmlns 自包含、union/leafref→union XML 前缀解析、create-subscription 竞态/回复顺序、benchmark 关闭文档缓存并校验响应 payload、rss_mb 改为负载期 serving RSS、文档对齐）。
 - 评审反馈处理索引：
   - 第 2 轮：标量值层 §5.5；MVP 验收门禁 §9.4；RPC 注册/内置示例处理器 §5.1/§9.3/§12.1；SSH subsystem/分帧/主机密钥 §9.1/§10.3；EditAttrs+default-operation=none §5.3/§9.1；leafref 目标类型 §4.2/§7.1；StateProvider §5.1/§9.4；Codec Append/To 与视图/响应上限 §5.3/§3.6；多修订加载 §7.2/§7.3；example-system P0 §7.3；RESTCONF XML 根信封 §9.2；认证单一来源 §2.3/§3.5；Replace Def/Op 归属 §6.2/§6.4；SDK 实际地址 §11.5；NETCONF 默认值 §9.1；bench env/精确定义 §10.3/§10.5；风险 §13。
   - 第 3 轮：嵌套 union JSON §5.5/§7.1（`jsonCompatible` 对 union 放行、递归成员选择）；example-system `max-elements 64` + 32-interface `bench/data/seed.json` + `bench/test_seed.py`；XML prefix→module helper；LeafRefPath 语法/AST/求值规则；e2e 端口策略；`example-p1:ping`；`Default/HasDefault/Defaults`；严格 decimal/空白；`OpRemove`；yang 可 import value + value 修复流程；`content=config` 状态路径 404；harness 严格校验；`test-option=set` 拒绝、`delete-config` 仅 startup；fmt 含 e2e；G1 先模型/seed。
@@ -19,7 +19,7 @@
 | 维度 | 目标 | 验证方式 |
 |---|---|---|
 | 冷启动到可服务 | **< 50 ms** | `METRIC startup_ms`（进程 spawn 到 stdout 出现 `LIGHTY READY`） |
-| 常驻 RSS | **< 30 MB** | `METRIC rss_mb`（READY 后 250 ms 的 `/proc/<pid>/status` VmRSS） |
+| 常驻 RSS | **< 30 MB** | `METRIC rss_mb`（负载期 serving 进程每次 loadgen 后 `BENCH_RSS_SETTLE` 采样的 `/proc/<pid>/status` VmRSS 中位数） |
 | 单二进制 | **< 15 MB** | `METRIC binary_mb`（`bin/lighty` 磁盘大小，默认 `go build`） |
 | NETCONF 吞吐 | **万级到数万 rpc/s**（实际基准为准） | `METRIC netconf_rps`（`get-config` running，16 会话） |
 | 易用性 | 单二进制 CLI + 约 5 行 SDK 启动 + 零外部运行时 | `cmd/lighty`、`pkg/lighty`、e2e |
@@ -31,19 +31,19 @@
 | 能力 | MVP 要求 | 优先级 | 本轮状态 |
 |---|---|---|---|
 | 共享标量值层 | `internal/value`：Parse/ParseJSON/Validate/EffectiveType/ParseInstanceID/ParseLeafRefPath/ParseDefault；嵌套 union、严格词法（含 RFC 7951 int64/uint64/decimal 字符串、JSON number 词法、base64 拒 CR/LF、instance-id 双引号/`[pos]`）、leafref 目标类型、LeafRefPath AST；codec/datastore/netconf/restconf/yang 唯一调用入口（§5.5） | MVP（地基） | **已实现+单测**（第 4 轮修正 RFC 7951/严格词法/pos/double-quote/prefix default） |
-| YANG 解析与 schema 编译 | YANG 1.0/1.1 核心（见 §7.2）；import/修订解析；错误可定位；设置 `Type.LeafRefTarget`、预编译 `Pattern.Re`、填充 `Module.Features`、规范化 `Default/HasDefault/Defaults` 与 `LeafRefPath`；内嵌 example-system（max-elements 64）可加载 | MVP | stub（契约已定；W1 可 import value） |
-| 内存 datastore | running/candidate/startup；原子 commit/rollback；validate；discard；lock/unlock；数据校验；删除联动由整树校验保证 | MVP | stub |
-| NETCONF over SSH 服务端 | SSH `subsystem netconf`；hello、get、get-config（含 permissive subtree filter）、edit-config（含 remove、leaf-list 逐值 op）、copy-config、delete-config、lock、unlock、validate、commit、discard-changes、close-session、kill-session、get-schema；`<get>` 合并 StateProvider 状态；Capabilities 单一来源 | MVP | stub（filter/默认值/转换契约已定） |
-| NETCONF `<rpc>`（YANG RPC）与通知/订阅 | `RPCRegistry`+`RPCHandler`、内置示例处理器（`example-system:reset-interface`、`example-p1:ping`）；RFC 5277 `create-subscription`、NETCONF stream | **P1** | 注册表/事件总线/内置处理器**已实现+单测**；协议分发 P1 |
-| RESTCONF HTTP 服务端 | RFC 8040 CRUD、JSON/XML（list/leaf-list 形态与 POST/PUT/PATCH body 固定）、content/depth/fields/filter（子集）、错误模型、Basic 认证、yang-library/netconf-state（经 StateProvider）、`/restconf/data` XML `<data>` 根 | MVP | stub |
-| 合成状态（yang-library/netconf-state） | `api.StateProvider` 由 `internal/server` 实现（§9.4 字段归属）；NETCONF get 与 RESTCONF content=nonconfig/all 使用 | MVP | 接口+空实现骨架；字段/路径契约已定 |
-| RESTCONF rpc/action、YANG Patch、SSE/streams | `/operations/{rpc}`、action、RFC 8072、RFC 8040 SSE | **P1** | 仅接口/事件类型 |
-| 单二进制 CLI | `serve` / `yang validate` / `version`（固定契约见 §11） | MVP | 参数/输出/退出码/空凭据与目录校验已实现；业务返回 not implemented |
+| YANG 解析与 schema 编译 | YANG 1.0/1.1 核心（见 §7.2）；import/修订解析；错误可定位；设置 `Type.LeafRefTarget`、预编译 `Pattern.Re`、填充 `Module.Features`、规范化 `Default/HasDefault/Defaults` 与 `LeafRefPath`；内嵌 example-system（max-elements 64）可加载 | MVP | **已实现+单测**（13 个内嵌模型加载/编译/校验/默认值） |
+| 内存 datastore | running/candidate/startup；原子 commit/rollback；validate；discard；lock/unlock；数据校验；删除联动由整树校验保证 | MVP | **已实现+单测**（COW/锁/leafref/ValueOps/整树校验；配置校验忽略 absent config-false） |
+| NETCONF over SSH 服务端 | SSH `subsystem netconf`；hello、get、get-config（含 permissive subtree filter）、edit-config（含 remove、leaf-list 逐值 op）、copy-config、delete-config、lock、unlock、validate、commit、discard-changes、close-session、kill-session、get-schema；`<get>` 合并 StateProvider 状态；Capabilities 单一来源 | MVP | **已实现+单测+e2e**（准入/握手/通道超时、XML 解析资源上限、EditAttrs 集合/空删除、anydata/union 修复） |
+| NETCONF `<rpc>`（YANG RPC）与通知/订阅 | `RPCRegistry`+`RPCHandler`、内置示例处理器（`example-system:reset-interface`、`example-p1:ping`）；RFC 5277 `create-subscription`、NETCONF stream | **P1** | 注册表/事件总线/内置处理器**已实现+单测**；协议分发/通知 best-effort 已实现（不在 hello 广告 capability） |
+| RESTCONF HTTP 服务端 | RFC 8040 CRUD、JSON/XML（list/leaf-list 形态与 POST/PUT/PATCH body 固定）、content/depth/fields/filter（子集）、错误模型、Basic 认证、yang-library/netconf-state（经 StateProvider）、`/restconf/data` XML `<data>` 根 | MVP | **已实现+单测+e2e** |
+| 合成状态（yang-library/netconf-state） | `api.StateProvider` 由 `internal/server` 实现（§9.4 字段归属）；NETCONF get 与 RESTCONF content=nonconfig/all 使用 | MVP | **已实现+单测**（yang-library/netconf-state 合成树） |
+| RESTCONF rpc/action、YANG Patch、SSE/streams | `/operations/{rpc}`、action、RFC 8072、RFC 8040 SSE | **P1** | operations/action 已实现；YANG Patch/SSE/streams P1 未实现 |
+| 单二进制 CLI | `serve` / `yang validate` / `version`（固定契约见 §11） | MVP | **已实现+单测+e2e**（`LIGHTY READY`/`OK modules=...`/version/退出码） |
 | 可嵌入 SDK | `lighty.Start(cfg, opts...)` / `StartContext(ctx, cfg, opts...)`（约 5 行）+ `Stop/Close`；返回实际绑定地址；`DisableAuth`/`Logger`；公开 `DataStore` 访问 | MVP | 已实现+单测（§11.5；控制器类型名 `Controller`，避免与数据树 `Node` 冲突） |
-| 内置标准 YANG 模型与示例 | `models/std` + `models/examples` + `embed`；最小 P0 `example-system@2026-12-25.yang`（max-elements 64）已提交；32-interface seed 已提交 | MVP | 最小 P0 示例+seed 已提交；标准模型/P1 伴生待 M4 |
-| 基准 | `bash scripts/bench.sh` + 6 个 `METRIC`（§10）；harness 自测可重复；seed 契约测试 | MVP | harness 严格校验 + 8 用例自测 + seed 4 用例已实现；loadgen stub；真实运行待组件 |
+| 内置标准 YANG 模型与示例 | `models/std` + `models/examples` + `embed`；最小 P0 `example-system@2026-12-25.yang`（max-elements 64）已提交；32-interface seed 已提交 | MVP | **已实现**（10 个 std + 3 个 examples `.yang` + manifest.json；内嵌默认加载） |
+| 基准 | `bash scripts/bench.sh` + 6 个 `METRIC`（§10）；harness 自测可重复；seed 契约测试 | MVP | **已实现**（Go orchestrator + loadgen；响应内容/Content-Type/主机名/接口数校验；负载期 serving RSS；基准关闭文档缓存） |
 
-P1/P2 清单见 §9；**本轮只交付地基和契约（含共享值层、事件总线、RPC 注册表、可复现 harness 自测），不实现协议/YANG/datastore 业务逻辑**（明确要求）。protocol-scope §5.1 的黑盒用例逐条门禁见 §9.4；**research 的 P0 不等于 lighty-go MVP**（例如 RPC/通知按需求为 P1），差异均在 §9.4 显式列出。
+P1/P2 清单见 §9。全部 MVP 能力已实现并集成；protocol-scope §5.1 的黑盒用例逐条门禁见 §9.4；**research 的 P0 不等于 lighty-go MVP**（例如 RPC/通知按需求为 P1），差异均在 §9.4 显式列出。
 
 ### 1.3 非目标（明确不做）
 
@@ -108,18 +108,18 @@ P1/P2 清单见 §9；**本轮只交付地基和契约（含共享值层、事�
 | `internal/model/` | 冻结共享类型：`QName`、`Value`（`KindInt64/KindUint64/KindDecimal` + RFC 7951 类别）、`Path`/`PathStep.Position`、`Schema`/`SchemaNode`（`OrderedBy`、`Default/HasDefault/Defaults`）/`Type`、`Node`（`ValueOps`）/`Tree`/`Edit`、**`SubtreeFilter`**、`Error`、`Event`、`Datastore`、`SessionID`、`Encoding`、`ContentFilter`；含 `Type.LeafRefTarget`、`Pattern.Re`、`Path.String` 转义、视图节点规则 | 无（仅 stdlib，含 `regexp`） | 任何业务逻辑、I/O、协议 | **已冻结**；含单测（size/filter/ValueOps/Path/Value JSON 类别） |
 | `internal/api/` | 冻结跨包接口与 `Services`：`SchemaProvider`、`DataStore`、`Codec`（含 `EditAttrs`、`Append/To`）、`Notifier`/`Subscription`、`RPCService`（含注册）、`StateProvider`、`Authenticator` | `model` | 具体实现、全局状态 | **已冻结** |
 | `internal/value/`（**新增，W2 所有；缺陷 W2 唯一修复**） | 标量值唯一实现：`EffectiveType`、`Parse`、`ParseJSON`、`Validate`、`ParseInstanceID`、**LeafRefPath AST/解析/规范化（`ParseLeafRefPath`）**、**`ParseDefault(schema,t,moduleName,prefixes,lexical)`**；规范化/约束/union（含嵌套 union JSON 类别）/identityref/leafref 目标类型/instance-id（双引号+`[pos]`）/严格词法（RFC 7951 JSON 字符串 64-bit/decimal、JSON number 词法、base64 拒换行） | `model`、stdlib（`regexp`/`base64`/`strconv`/`utf8`） | 数据树遍历、实例存在性（leafref require-instance 由 datastore 用 AST 求值）、YANG 编译、subtree filter 解析 | **已实现+单测**（嵌套 union、leafref→union、LeafRefPath 向量、默认值 prefix、strict JSON/binary、double-quote/pos）；codec/datastore/netconf/restconf/yang 必须只调用它 |
-| `internal/yang/` | YANG 1.0/1.1 词法/语法/模块图/修订选择（§7.2 算法）/grouping·uses·augment·typedef 展开/约束编译/`ModuleSetID`；`LeafRefTarget`、`Pattern.Re`、`Module.Features`、**`OrderedBy`**、**`Default/HasDefault/Defaults` 规范化（`value.ParseDefault` + prefix→module 映射）**、`LeafRefPath` 规范化（`value.ParseLeafRefPath`）；实现 `api.SchemaProvider`；`Registry.Load(dirs...)` | **`model`、`api`、`internal/value`**、`models`(embed)、stdlib | 数据树、编码、协议、subtree filter | stub（`Load` 返回 not implemented；义务已写入注释） |
-| `internal/datastore/` | 内存 running/candidate/startup 引擎（COW 快照）、原子 Edit/Replace/Clear/CopyConfig/Commit/Discard/Validate、整树校验（调用 `internal/value.Validate`）、leafref 实例存在性（`ParseLeafRefPath` AST，NodeList 透明）、**leaf-list `ValueOps` 逐值操作/`PathStep.Position`**、会话锁、变更事件发布；实现 `api.DataStore` | `model`、`api`、`internal/value`、stdlib | YANG 解析、编解码、协议封装、subtree filter | stub（含 `var _ api.DataStore`） |
-| `internal/codec/` | RFC 7950 XML / RFC 7951 JSON 与 `model.Tree`/`Node` 互转；**RFC 7951 类别（int64/uint64/decimal 字符串）**；`Append/To` 流式接口；`EditAttrs` 解析 nc:operation（leaf-list 重复元素聚合为 Values+ValueOps）；RFC 8040 错误文档；值处理委托 `internal/value`；**XML prefix→module helper `ResolveIdentityRefXML`/`ResolveInstanceIDXML`（已实现+单测，双引号/位置兼容）**；实现 `api.Codec` | `model`、`api`、`internal/value`、stdlib | 协议路由/信封、datastore、YANG 解析、标量规则、**subtree filter 解析（W4 自解析，不经 codec）** | codec stub + prefix helper **已实现+单测** |
-| `internal/netconf/` | NETCONF over SSH 服务端：SSH `subsystem netconf`、EOM/chunked、hello/能力（`Capabilities()` 单一来源）、会话表、RPC 分发、`EditsFromTree`（default-operation/nc:operation/leaf-list ValueOps）、**`ParseSubtreeFilter`（permissive XML filter 解析，W4 所有，不经 codec）**、锁定调用、错误封装、`get-schema`、`<get>` 合并 StateProvider；默认常量；P1：`<rpc>` 与通知 | `model`、`api`、`internal/value`、`x/crypto/ssh`、stdlib | 数据校验、编解码细节、凭据存储、业务 RPC 实现 | stub；**`Capabilities()/ModuleCapability()` 已实现+单测**；`ParseSubtreeFilter`/`EditsFromTree` 契约已定 |
-| `internal/server/` | 运行时装配：加载模型→codec→EventBus→RPCRegistry（+内置示例处理器）→StateProvider→认证→datastore→netconf/restconf；启动/关闭顺序；`EventBus`（`api.Notifier`）、`RPCRegistry`（`api.RPCService`）、`RegisterBuiltinExampleHandlers`、`stateProvider` 骨架、`Config.validate` | `model`、`api`、`internal/value` + 所有具体实现包、stdlib | 协议细节、YANG/数据逻辑 | EventBus/RPCRegistry/内置处理器**已实现+单测**；StateProvider 空实现；Runtime 接线 stub |
+| `internal/yang/` | YANG 1.0/1.1 词法/语法/模块图/修订选择（§7.2 算法）/grouping·uses·augment·typedef 展开/约束编译/`ModuleSetID`；`LeafRefTarget`、`Pattern.Re`、`Module.Features`、**`OrderedBy`**、**`Default/HasDefault/Defaults` 规范化（`value.ParseDefault` + prefix→module 映射）**、`LeafRefPath` 规范化（`value.ParseLeafRefPath`）；实现 `api.SchemaProvider`；`Registry.Load(dirs...)` | **`model`、`api`、`internal/value`**、`models`(embed)、stdlib | 数据树、编码、协议、subtree filter | **已实现+单测**（解析/编译/校验/默认值；13 内嵌模型加载） |
+| `internal/datastore/` | 内存 running/candidate/startup 引擎（COW 快照）、原子 Edit/Replace/Clear/CopyConfig/Commit/Discard/Validate、整树校验（调用 `internal/value.Validate`）、leafref 实例存在性（`ParseLeafRefPath` AST，NodeList 透明）、**leaf-list `ValueOps` 逐值操作/`PathStep.Position`**、会话锁、变更事件发布；实现 `api.DataStore` | `model`、`api`、`internal/value`、stdlib | YANG 解析、编解码、协议封装、subtree filter | **已实现+单测**（含 `var _ api.DataStore`） |
+| `internal/codec/` | RFC 7950 XML / RFC 7951 JSON 与 `model.Tree`/`Node` 互转；**RFC 7951 类别（int64/uint64/decimal 字符串）**；`Append/To` 流式接口；`EditAttrs` 解析 nc:operation（leaf-list 重复元素聚合为 Values+ValueOps）；RFC 8040 错误文档；值处理委托 `internal/value`；**XML prefix→module helper `ResolveIdentityRefXML`/`ResolveInstanceIDXML`（已实现+单测，双引号/位置兼容）**；实现 `api.Codec` | `model`、`api`、`internal/value`、stdlib | 协议路由/信封、datastore、YANG 解析、标量规则、**subtree filter 解析（W4 自解析，不经 codec）** | **已实现+单测**（含 collection/leaf-list 节点级 op、空删除、anydata xmlns 自包含、union prefix 解析；文档缓存可经 `LIGHTY_DISABLE_ENCODE_CACHE=1` 关闭） |
+| `internal/netconf/` | NETCONF over SSH 服务端：SSH `subsystem netconf`、EOM/chunked、hello/能力（`Capabilities()` 单一来源）、会话表、RPC 分发、`EditsFromTree`（default-operation/nc:operation/leaf-list ValueOps）、**`ParseSubtreeFilter`（permissive XML filter 解析，W4 所有，不经 codec）**、锁定调用、错误封装、`get-schema`、`<get>` 合并 StateProvider；默认常量；P1：`<rpc>` 与通知 | `model`、`api`、`internal/value`、`x/crypto/ssh`、stdlib | 数据校验、编解码细节、凭据存储、业务 RPC 实现 | **已实现+单测+e2e**（准入握手/通道超时、XML 节点上限、entryPath 规范化、通知竞态修复） |
+| `internal/server/` | 运行时装配：加载模型→codec→EventBus→RPCRegistry（+内置示例处理器）→StateProvider→认证→datastore→netconf/restconf；启动/关闭顺序；`EventBus`（`api.Notifier`）、`RPCRegistry`（`api.RPCService`）、`RegisterBuiltinExampleHandlers`、`stateProvider` 骨架、`Config.validate` | `model`、`api`、`internal/value` + 所有具体实现包、stdlib | 协议细节、YANG/数据逻辑 | **已实现+单测**（EventBus/RPCRegistry/内置处理器/StateProvider/Runtime 全部接线） |
 | `pkg/lighty/` | 公开 SDK：`Version`、`Config`（含 `DisableAuth`/`Logger`）、`Start(cfg, opts...)`/`StartContext(ctx, cfg, opts...)`、`New` + `Controller.Start/Stop/Close/Wait/NetconfAddr/RestconfAddr/DataStore`（返回**实际绑定地址**）；默认地址/凭据；`normalizeConfig` | `internal/server`、stdlib | 业务逻辑 | **已实现+单测**；公开 DataStore（只暴露公开 `Tree`/`Node` 类型）已实现；RPC 注册/通知发布公开 API 仍 P1 |
-| `cmd/lighty/` | CLI 参数解析、空凭据/目录校验、信号、固定输出契约、退出码；`yang validate` 直接调用 `yang.Registry` | `pkg/lighty`、`internal/yang`、stdlib | 业务逻辑 | **骨架已实现+契约单测**（version 可用；其余依赖组件） |
-| `bench/loadgen/` | 独立压测客户端（NETCONF/SSH `subsystem netconf`+chunked 与 RESTCONF/HTTP，Go）；不 import `internal/*` | `x/crypto/ssh`、stdlib | 服务端逻辑 | stub（flag/传输契约已定） |
-| `bench/harness.py`、`bench/test_harness.py`、`bench/test_seed.py`、`bench/README.md`、`bench/data/seed.json`、`scripts/bench.sh`（**W8 所有**） | 基准编排/文档/种子/可复现自测：构建、6 项指标、中位数、精确 READY 匹配、严格 stdout/OK/loadgen 校验、`METRIC` 输出；seed 契约测试（32 interfaces、hostname、max-elements） | Python 3 标准库 / bash | — | harness+8 用例自测+seed 4 用例**已实现并运行**；`bench/data/seed.json` 已提交（32 interfaces）；真实运行待组件 |
-| `models/` | `models.go`（`go:embed std examples`）；`std/` 标准模型（M4；**P0 含 ietf-datastores@2018-02-14**）；`examples/example-system@2026-12-25.yang`（最小 P0，max-elements 64，绝对/相对 leafref，**相对 augment**）+ **`example-augment@2026-12-25.yang`（绝对跨模块 augment）** + P1 伴生（M4）；`manifest.json`（M4）；修订算法见 `models/README.md` | — | — | 最小 P0 示例 + augment fixture 已提交；标准模型待 M4 |
-| `e2e/` | 黑盒端到端测试（真实 `bin/lighty serve` + 真实 SSH/HTTP 客户端），`//go:build e2e` 标签；门禁分类见 `e2e/README.md`/§9.4 | 仅测试依赖 | — | `doc.go`+README+门禁表；测试待 G4 |
-| `examples/` | SDK 示例、样例数据 | — | — | 占位 README |
+| `cmd/lighty/` | CLI 参数解析、空凭据/目录校验、信号、固定输出契约、退出码；`yang validate` 直接调用 `yang.Registry` | `pkg/lighty`、`internal/yang`、stdlib | 业务逻辑 | **已实现+单测+e2e**（serve/validate/version/LIGHTY READY/优雅退出） |
+| `bench/loadgen/` | 独立压测客户端（NETCONF/SSH `subsystem netconf`+chunked 与 RESTCONF/HTTP，Go）；不 import `internal/*` | `x/crypto/ssh`、stdlib | 服务端逻辑 | **已实现+单测**（响应 XML/JSON/Content-Type/message-id/种子 payload 校验） |
+| `bench/harness.py`、`bench/test_harness.py`、`bench/test_seed.py`、`bench/README.md`、`bench/data/seed.json`、`scripts/bench.sh`（**W8 所有**） | 基准编排/文档/种子/可复现自测：构建、6 项指标、中位数、精确 READY 匹配、严格 stdout/OK/loadgen 校验、`METRIC` 输出；seed 契约测试（32 interfaces、hostname、max-elements） | Python 3 标准库 / bash | — | **已实现并运行**（Go orchestrator + loadgen；`harness.py` 保留参考/8 用例自测 + seed 4 用例） |
+| `models/` | `models.go`（`go:embed std examples`）；`std/` 标准模型（M4；**P0 含 ietf-datastores@2018-02-14**）；`examples/example-system@2026-12-25.yang`（最小 P0，max-elements 64，绝对/相对 leafref，**相对 augment**）+ **`example-augment@2026-12-25.yang`（绝对跨模块 augment）** + P1 伴生（M4）；`manifest.json`（M4）；修订算法见 `models/README.md` | — | — | **已实现**（10 std + 3 examples `.yang` + manifest；内嵌默认加载） |
+| `e2e/` | 黑盒端到端测试（真实 `bin/lighty serve` + 真实 SSH/HTTP 客户端），`//go:build e2e` 标签；门禁分类见 `e2e/README.md`/§9.4 | 仅测试依赖 | — | **已实现并通过**（核心 + 可选 P1 用例；`scripts/acceptance.sh`） |
+| `examples/` | SDK 示例、样例数据 | — | — | **已实现**（embed/netconf/restconf.sh/data/config） |
 | `docs/research/` | 上游调研（只读输入） | — | — | 已完成（前人） |
 
 ### 2.3 计划中的装配顺序（`internal/server`，写进契约）
@@ -133,12 +133,11 @@ P1/P2 清单见 §9；**本轮只交付地基和契约（含共享值层、事�
 7. `Start`：先 `netconf.Start`（同步绑定监听），再 `restconf.Start`（同步绑定监听）；任一失败则关闭已启动者并返回错误；记录**实际绑定地址** `netconf.ListenAddr().String()` / `restconf.ListenAddr().String()`（支持 `:0`），`Runtime.NetconfAddr/RestconfAddr` 返回实际地址；两者都返回后 `Runtime.Start` 返回（`cmd/lighty` 此后打印 `LIGHTY READY`）。
 8. `Close`：逆序（先 restconf 停止接收/排空，再 netconf 关闭所有会话并释放锁，再 `EventBus.Close`），5 秒超时，幂等。
 
-### 2.4 本轮 stub 的边界
+### 2.4 实现状态（原 stub 边界已关闭）
 
-- **已实现并测试的共享地基**：`internal/value` 全部标量规则（含嵌套 union、严格词法、`LeafRefPath` AST）；`internal/codec` XML prefix 解析 helper；`internal/server.EventBus`；`internal/server.RPCRegistry` 与 `RegisterBuiltinExampleHandlers`（`example-p1:ping`）；`server.Config.validate`；`pkg/lighty.normalizeConfig` 与实际地址字段；CLI 空凭据/目录校验与契约测试；`bench/harness.py` + `bench/test_harness.py` + `bench/test_seed.py` + `bench/data/seed.json`。`internal/server.stateProvider` 是返回空树的空实现（字段/路径契约见 §9.4）。
-- stub（返回 `ErrNotImplemented`）：`yang.Registry.Load`、`datastore` 全部方法、`codec` 全部方法、`netconf.Start`/`EditsFromTree`、`restconf.Start`、`server.New`/`Runtime.Start`/`Close`、`bench/loadgen`。`netconf.Close`/`restconf.Close`/`ReleaseSession` 为安全空操作。
-- `cmd/lighty version` 按契约工作；`serve` 与 `yang validate` 以退出码 1 打印 not implemented 错误（如实失败，不伪造服务/指标）；`serve --username ""`/`--password ""` 退出码 2；`--models` 不存在/非目录退出码 1。
-- 可复现自测：`make test-harness`（`python3 bench/test_harness.py` 8 用例 + `python3 bench/test_seed.py` 4 用例）验证 6 行 `METRIC`、中位数/退出码、精确 READY 与额外 stdout 拒绝、OK/loadgen 行格式、失败无 METRIC、seed 合法性；当前 8/8 与 4/4 通过。对 stub 运行 `bash scripts/bench.sh` 在 warm-up 失败、stdout 无 `METRIC`、退出码 1（见 §10.5）。
+- 全部 MVP 包已实现并接入：`internal/value`、`internal/yang`、`internal/datastore`、`internal/codec`、`internal/netconf`、`internal/restconf`、`internal/server`（EventBus/RPCRegistry/内置示例处理器/StateProvider/Runtime）、`pkg/lighty`、`cmd/lighty`、`models/`、`examples/`、`bench/`、`e2e/`；`ErrNotImplemented` 仅保留符号兼容，无实现路径返回它。
+- CLI：`version`、`yang validate`、`serve` 按 §11 契约工作（`LIGHTY READY`、空凭据 exit 2、`--models` 缺失/非目录 exit 1、`--models` 缺省仅内嵌模型）。
+- 可复现自测：`make test-harness`（8+4 用例）与 `go test ./bench/...` 通过；`bash scripts/acceptance.sh`、`go test -tags=e2e ./e2e/...`、`bash scripts/bench.sh` 通过（实测见 §15）。
 
 ---
 
@@ -826,7 +825,7 @@ NETCONF 错误：`<rpc-reply message-id="..."><rpc-error><error-type>...</error-
 
 ### 10.3 固定契约：`bash scripts/bench.sh`
 
-从仓库根执行 `bash scripts/bench.sh`。脚本先构建 `bin/lighty`（`go build -o bin/lighty ./cmd/lighty`）与 `bin/lighty-bench`（`go build -o bin/lighty-bench ./bench/loadgen`），再运行 `python3 bench/harness.py`。
+从仓库根执行 `bash scripts/bench.sh`。脚本先构建 `bin/lighty`（`go build -o bin/lighty ./cmd/lighty`）与 `bin/lighty-bench`（`go build -o bin/lighty-bench ./bench/loadgen`），再运行 `go run ./bench/main.go`（`bench/harness.py` 保留为参考实现与自测，不参与脚本入口）。基准启动的 `serve` 带环境变量 `LIGHTY_DISABLE_ENCODE_CACHE=1` 关闭完整响应文档缓存，使重复相同 GET/get-config 测到编解码/datastore 路径而非缓存命中。
 
 **成功时 stdout 的最后 6 行**（顺序固定；此前不得输出其他内容到 stdout；诊断一律 stderr）：
 
@@ -841,18 +840,20 @@ METRIC yang_parse_ms=<float>
 
 （契约要求“至少含”这 6 项；将来新增指标只能作为额外的 `METRIC` 行放在这 6 行**之前**，且必须同步更新 `bench/README.md` 与本表。值均为十进制数字，不带单位；`*_ms`/`*_mb` 保留 2 位小数，rps 取整。）
 
-**测量定义**（实现：`bench/harness.py`；必须在后续迭代保持一致）：
+**测量定义**（实现：`bench/main.go` + `bench/loadgen/main.go`；`bench/harness.py` 保留为参考/自测）：
 
 | 指标 | 测量方法 | 重复与取值 |
 |---|---|---|
-| `startup_ms` | 从 `subprocess.Popen` 前一刻（`time.monotonic()`）开始计时，启动 `bin/lighty serve --models $BENCH_MODELS --netconf-addr ... --restconf-addr ... --username ... --password ...`，逐行读取 stdout，收到精确行 `LIGHTY READY` 即停表（毫秒）。包含进程 spawn、Go 运行时初始化、模型加载/编译、两个监听绑定；每次为全新进程（冷启动）。READY 后 `SIGTERM` 优雅关闭并校验退出码 0，再开始下一次。 | `BENCH_REPEAT`（默认 5）次；取中位数 |
-| `rss_mb` | 在上述每个 startup 运行收到 `LIGHTY READY` 后等待 250 ms（`BENCH_RSS_SETTLE`），读取 `/proc/<pid>/status` 的 `VmRSS`（kB）换算 MiB（÷1024），随后关闭进程。反映服务就绪后的常驻内存（不含压测期间增长）。 | 同一 `BENCH_REPEAT` 次；对该组样本取中位数 |
+| `startup_ms` | 从 `exec` 前一刻开始计时，启动 `bin/lighty serve --models $BENCH_MODELS --netconf-addr ... --restconf-addr ... --username ... --password ...`，同时等待 stdout 精确行 `LIGHTY READY` 与两个监听可连接即停表（毫秒）。包含进程 spawn、Go 运行时初始化、模型加载/编译、两个监听绑定；每次为全新进程（冷启动）。READY 后 `SIGTERM` 优雅关闭并校验退出码 0，再开始下一次。 | `BENCH_REPEAT`（默认 3）次；取中位数 |
+| `rss_mb` | 负载测量所用的 `serve` 进程在每次 loadgen 运行（NETCONF/RESTCONF 各 `BENCH_LOAD_REPEAT` 次）后等待 `BENCH_RSS_SETTLE`，读取 `/proc/<pid>/status` 的 `VmRSS`（kB）换算 MiB（÷1024）。包含请求路径/codec/datastore 索引/缓存/连接/响应缓冲内存（非仅空闲 RSS）。 | 同一负载服务器的 `2 × BENCH_LOAD_REPEAT` 次采样；取中位数 |
 | `binary_mb` | `bin/lighty` 的文件大小（字节）÷ 1024 ÷ 1024（MiB）。默认 `go build` 产物（无 `-s -w`）。 | 单次（确定性） |
-| `yang_parse_ms` | 执行完整命令 `bin/lighty yang validate --models $BENCH_MODELS`（`subprocess.run`），用 monotonic 计时，覆盖进程 spawn + 加载内嵌模型与目录模型 + 解析 + 编译 + 输出 + 退出；先做 1 次不计时 warm-up；warm-up 与每次测量均校验退出码 0 且 stdout 恰好一行匹配 `OK modules=<n> module-set-id=<64 位小写 hex>`。 | `BENCH_REPEAT`（默认 5）次；取中位数 |
-| `netconf_rps` | 在启动的同一 `serve` 实例上先通过 RESTCONF PUT 写入固定种子数据（`bench/data/seed.json` 到 `/restconf/data/example-system:system`），然后运行 `bin/lighty-bench --protocol netconf --target <netconf addr> --workers $BENCH_NETCONF_WORKERS --warmup $BENCH_WARMUP --duration $BENCH_DURATION ...`。loadgen 建立 `workers`（默认 16）条持久 SSH 会话：密码认证（`admin/admin`）→ 打开 channel `subsystem netconf`（RFC 6242 §4.1）→ 读 server hello（EOM）→ 发 client hello（声明 `base:1.0` 与 `base:1.1`，故使用 chunked 分帧）→ 每条会话同步发送 `<rpc><get-config><source><running/></source></get-config></rpc>`（无 filter，每次新 message-id，收到匹配 rpc-reply 且无 rpc-error 计 1 次成功；window=1）；默认临时主机密钥用 `ssh.InsecureIgnoreHostKey()`（仅基准）。warmup（默认 2s）后开始计时，统计 `duration`（默认 10s）内完成并成功的请求数 ÷ 实际秒数。loadgen stdout 必须恰好一行 `rps=<float> ok=<n> errors=<n> seconds=<s>`；harness 用整行 fullmatch 并校验 `ok>0`、`errors==0`、`rps>0`、`seconds>0`，将该整行写入 stderr 诊断；不满足（含 exit 0 但 errors>0/字段缺失）即失败（不产出指标）。 | `BENCH_LOAD_REPEAT`（默认 3）次；取中位数；另须报告 workers 数与加载行 |
-| `restconf_rps` | 同一 `serve` 实例上运行 `bin/lighty-bench --protocol restconf --target <restconf addr> --path /restconf/data/example-system:system --workers $BENCH_RESTCONF_WORKERS --warmup ... --duration ...`（HTTP Basic `admin/admin`，HTTP/1.1 keep-alive，`GET`，`Accept: application/yang-data+json`）。`workers`（默认 16）个并发 worker 各自复用连接，统计 200 响应数（非 200 计 errors）。warmup 后计时 `duration` 秒，rps=成功数÷秒数；errors>0/ok==0 失败。 | `BENCH_LOAD_REPEAT`（默认 3）次；取中位数 |
+| `yang_parse_ms` | 执行完整命令 `bin/lighty yang validate --models $BENCH_MODELS`，计时覆盖进程 spawn + 加载内嵌模型与目录模型 + 解析 + 编译 + 输出 + 退出；先做 1 次不计时 warm-up；warm-up 与每次测量均校验退出码 0 且 stdout 恰好一行匹配 `OK modules=<n> module-set-id=<64 位小写 hex>`。 | `BENCH_REPEAT`（默认 3）次；取中位数 |
+| `netconf_rps` | 在启动的同一 `serve` 实例上先通过 RESTCONF PUT 写入固定种子数据（`bench/data/seed.json` 到 `/restconf/data/example-system:system`），然后运行 `bin/lighty-bench --protocol netconf --target <netconf addr> --workers $BENCH_NETCONF_WORKERS --warmup $BENCH_WARMUP --duration $BENCH_DURATION ...`。loadgen 建立 `workers`（默认 16）条持久 SSH 会话：密码认证（`admin/admin`）→ 打开 channel `subsystem netconf`（RFC 6242 §4.1）→ 读 server hello（EOM）→ 发 client hello（声明 `base:1.0` 与 `base:1.1`，故使用 chunked 分帧）→ 每条会话同步发送 `<rpc><get-config><source><running/></source></get-config></rpc>`（无 filter，每次新 message-id）；每条回复严格 XML 解析、回显 message-id、无 rpc-error 且包含种子 `example-system:system` 的 hostname 与 32 个 interface 才计成功（window=1）；默认临时主机密钥用 `ssh.InsecureIgnoreHostKey()`（仅基准）。warmup 后计时 `duration` 秒，rps=成功数÷秒数。loadgen stdout 必须恰好一行 `rps=<float> ok=<n> errors=<n> seconds=<s>`；harness 用整行 fullmatch 并校验 `ok>0`、`errors==0`、`rps>0`、`seconds>0`，将该整行写入 stderr 诊断；不满足即失败（不产出指标）。 | `BENCH_LOAD_REPEAT`（默认 3）次；取中位数；另须报告 workers 数与加载行 |
+| `restconf_rps` | 同一 `serve` 实例上运行 `bin/lighty-bench --protocol restconf --target <restconf addr> --path /restconf/data/example-system:system --workers $BENCH_RESTCONF_WORKERS --warmup ... --duration ...`（HTTP Basic `admin/admin`，HTTP/1.1 keep-alive，`GET`，`Accept: application/yang-data+json`）。`workers`（默认 16）个并发 worker 各自复用连接；仅 `Content-Type: application/yang-data+json`、合法 JSON 且含种子 hostname/32 interface 的 200 响应计成功（其余计 errors）。warmup 后计时 `duration` 秒，rps=成功数÷秒数；errors>0/ok==0 失败。 | `BENCH_LOAD_REPEAT`（默认 3）次；取中位数 |
 
-环境变量（`bench/README.md` 已逐项同步，含 `BENCH_SKIP_BUILD=0`）：`BENCH_REPEAT=5`、`BENCH_LOAD_REPEAT=3`、`BENCH_WARMUP=2`（秒）、`BENCH_DURATION=10`（秒）、`BENCH_NETCONF_WORKERS=16`、`BENCH_RESTCONF_WORKERS=16`、`BENCH_MODELS=models`、`BENCH_NETCONF_ADDR=127.0.0.1:18300`、`BENCH_RESTCONF_ADDR=127.0.0.1:18181`、`BENCH_USERNAME=admin`、`BENCH_PASSWORD=admin`、`BENCH_SEED_JSON=bench/data/seed.json`、`BENCH_SEED_PATH=/restconf/data/example-system:system`、`BENCH_REST_PATH=/restconf/data/example-system:system`、`BENCH_READY_TIMEOUT=10`、`BENCH_RSS_SETTLE=0.25`。`bench/harness.py` 还接受 `LIGHTY_BIN`/`LOADGEN_BIN` 覆盖（自测用，不属于对外契约）。任何新增 env 必须同时更新 harness、bench/README.md 与本段。
+环境变量（`bench/README.md` 已逐项同步，含 `BENCH_SKIP_BUILD=0`）：`BENCH_REPEAT=3`、`BENCH_LOAD_REPEAT=3`、`BENCH_WARMUP=2`（秒）、`BENCH_DURATION=10`（秒）、`BENCH_NETCONF_WORKERS=16`、`BENCH_RESTCONF_WORKERS=16`、`BENCH_MODELS=models`、`BENCH_NETCONF_ADDR=127.0.0.1:18300`、`BENCH_RESTCONF_ADDR=127.0.0.1:18181`、`BENCH_USERNAME=admin`、`BENCH_PASSWORD=admin`、`BENCH_SEED_JSON=bench/data/seed.json`、`BENCH_SEED_PATH=/restconf/data/example-system:system`、`BENCH_REST_PATH=/restconf/data/example-system:system`、`BENCH_READY_TIMEOUT=10`、`BENCH_RSS_SETTLE=0.25`、`BENCH_EXPECT_HOSTNAME=bench-router`、`BENCH_EXPECT_INTERFACES=32`。`bench/harness.py` 还接受 `LIGHTY_BIN`/`LOADGEN_BIN` 覆盖（自测用，不属于对外契约）。任何新增 env 必须同时更新 harness、bench/README.md 与本段。
+
+loadgen 默认要求响应包含 `example-system:system` 的 `hostname=bench-router` 与 32 个 interface（与 `bench/data/seed.json` 对齐）；`--expect-hostname`/`--expect-interfaces`（或 `BENCH_EXPECT_HOSTNAME`/`BENCH_EXPECT_INTERFACES`）可覆盖或用空/0 关闭对应检查。基准服务器使用 `LIGHTY_DISABLE_ENCODE_CACHE=1` 关闭完整响应文档缓存；正常服务运行仍启用缓存。
 
 种子数据（**已提交 `bench/data/seed.json`**，第 3 轮与 example-system 对齐）：RFC 7951 顶层包装 `{"example-system:system": {...}}`（PUT 到 `/restconf/data/example-system:system`），**含 mandatory `hostname`**（`bench-router`）、`dns-server` 两条、**恰好 32 个 interface 条目**（`eth0`…`eth31`，唯一 key name、mtu 1500、type `example-system:ethernet`、admin-state `up`），约 5.2 KB；example-system 的 list interface **`max-elements 64`**（≥32，避免 seed 被 max-elements 拒绝）；`dns-server`/hostname 满足 typedef pattern/length。契约测试 `bench/test_seed.py`（`make test-harness` 运行）校验：顶层包装、hostname 合法、32 条 ≤ 模型 `max-elements`、唯一 key、mtu/enum/identityref 值合法；harness 的 seed PUT 失败即使整个 bench 失败（保证吞吐指标针对真实数据路径）。M4 升级模型（inet 类型等）时必须同步更新 seed 与 `test_seed.py`。
 
@@ -865,9 +866,8 @@ METRIC yang_parse_ms=<float>
 
 ### 10.5 当前状态（可复现自测）
 
-- 已就位并实现：`bench/harness.py`（严格 stdout/OK/loadgen 行校验）、`scripts/bench.sh`、`bench/README.md`（全量 env/所有权/loadgen 传输契约）、`bench/test_harness.py`（**8 用例仓库内自测**）、`bench/test_seed.py`（**4 用例 seed 契约测试**）、`bench/data/seed.json`（32 interfaces + hostname）；`bench/loadgen/main.go` 为 stub。
-- 自测命令：`make test-harness`（先 `python3 bench/test_harness.py` 再 `python3 bench/test_seed.py`）。`test_harness.py` 覆盖：happy path 6 行 `METRIC`（顺序/格式/rps/中位数）、yang 失败无 METRIC、带空白 READY 被拒、**READY 前额外 stdout 行被拒**、**非法 OK 行被拒**、**loadgen errors=1 行被拒**、**loadgen 残缺行被拒**、loadgen 非零退出无 METRIC；使用临时 dummy 二进制，不依赖真实协议栈。`test_seed.py` 覆盖包装/hostname、32 条 ≤ 模型 max-elements、entries 合法性、dns。本轮已运行：8/8 与 4/4 通过（见 §15）。
-- 对当前 stub 运行 `bash scripts/bench.sh` 会失败：`yang validate`（stub）在 warm-up 阶段返回退出码 1，stdout 0 字节、退出码 1。真实 `startup_ms/rss_mb/netconf_rps/restconf_rps/binary_mb` 需在组件与 loadgen 落地后测得；**本轮未测真实基准**，当前 stub 二进制约 2.6 MiB 不含协议栈（§15）。
+- 已实现并可用：`bench/main.go`（真实 `serve` 生命周期、6 项指标、负载期 serving RSS、精确 READY/stdout/OK/loadgen 行校验、失败不输出 METRIC）、`bench/loadgen/main.go`（NETCONF/SSH chunked 与 RESTCONF HTTP keep-alive，严格校验响应 XML/JSON/Content-Type/message-id/种子 hostname 与 interface 数）、`scripts/bench.sh`、`bench/README.md`、`bench/test_harness.py`（8 用例 `harness.py` 自测）、`bench/test_seed.py`（4 用例 seed 契约）、`bench/data/seed.json`（32 interfaces + hostname）。
+- 自测命令：`make test-harness`（`python3 bench/test_harness.py` 8/8 + `python3 bench/test_seed.py` 4/4）；`go test ./bench/...` 覆盖 orchestrator 与 loadgen（含坏 payload/Content-Type/empty data 负例）。真实基准 `bash scripts/bench.sh` 已可运行并产出 6 项 `METRIC` 与 `BENCH OK`（实测见 §15）。
 
 ---
 
@@ -882,7 +882,7 @@ go build -o bin/lighty ./cmd/lighty
 ### 11.1 `serve`
 
 ```sh
-bin/lighty serve --models <dir> --netconf-addr 127.0.0.1:8300 --restconf-addr 127.0.0.1:8181 --username admin --password admin
+bin/lighty serve [--models <dir>] --netconf-addr 127.0.0.1:8300 --restconf-addr 127.0.0.1:8181 --username admin --password admin
 ```
 
 - Flags（固定）：`--models <dir>`、`--netconf-addr`、`--restconf-addr`、`--username`、`--password`；另有可选 `--host-key <pem>`（不在固定契约内，额外便利）。
@@ -1004,7 +1004,7 @@ const Version = "0.1.0-dev"
 | NETCONF 吞吐受 SSH 加解密与每会话 window=1 限制；10k–50k rpc/s 是目标非保证 | 默认 16 会话未必达标；只调大 workers 会掩盖单会话瓶颈 | 基准同时报告 workers 数与 loadgen `ok/errors/seconds` 行；若低于目标先解决每会话瓶颈（编码分配、缓冲拷贝、日志、锁）并给出每会话 rps/延迟分布；必要时 P1 才考虑会话内流水线（需重排/关联 message-id） |
 | 吞吐目标缺乏上游实测依据 | 可能期望落空 | `docs/research/lighty-baseline.md` 明确未实测上游；本项目 G3 首次真实基准（§10.1/§10.5），以诚实实测为准，严禁占位数字 |
 | Go 运行时 RSS 基线 + 实测结构体大小 + COW 写入峰值 | 常驻接近 30MB 上限 | `Node` 实测 176 B（非估计的 120 B）；1000 条 5-leaf 条目约 1.2–1.8 MB；空闲测量；模型精简；写路径分配受控；基准实测；若超限先裁剪 P1 模型/关闭调试日志 |
-| default `go build` 二进制含 DWARF，可能接近 15MB；当前 stub 约 2.6 MiB 不含协议栈 | binary 预算超限 | 依赖仅 x/crypto；发布可 `-s -w`；基准度量契约固定默认构建；若超限先裁剪非必要 P1 模型/代码 |
+| default `go build` 二进制含 DWARF，当前实测约 11.84 MiB（<15MB 预算） | binary 预算超限 | 依赖仅 x/crypto；发布可 `-s -w`；基准度量契约固定默认构建；若超限先裁剪非必要 P1 模型/代码 |
 | YANG 语义面大（grouping/augment/leafref/union/identityref/choice/deviation/feature/must-when/XPath） | 实现周期与校验复杂度 | 按 §7.2 明确 MVP/P1/P2；共享标量层 `internal/value` 已实现减少分叉；MVP 不实现 must/when 求值与 deviation，但解析器须结构接受内嵌 P1 语句；编译失败必须可定位；示例模型逐构造验收 |
 | leafref 目标类型/删除联动/跨节点约束 | 事务原子性误判；JSON/XML 类型不一致 | `Type.LeafRefTarget` + `EffectiveType` 已闭合类型/JSON 类别；删除联动由写后全树校验（同一事务视图）保证；错误带规范 path（§8.1）；P1 再做增量优化 |
 | COW 复制与整树校验成本高于“只复制路径”直觉 | 大列表写延迟 O(宽度)+O(N) 校验；非当前基准指标 | §3.2 已诚实说明；小 seed（32 interfaces）可接受；P1 优化增量校验/索引不改接口；基准后续可加写吞吐指标（置于 6 项之前并同步文档） |
@@ -1067,30 +1067,24 @@ const Version = "0.1.0-dev"
 16. **第 2 轮**：只做地基加固——契约修订 + 共享值层/事件总线/RPC 注册表/StateProvider 骨架 + 最小 example-system + harness 自测；协议/YANG/datastore 业务仍为 stub。
 17. **第 3 轮**：嵌套 union JSON 递归类别选择（`jsonCompatible` 对 union 放行）+ 单测；严格标量词法（XML 不 trim、decimal64 小数位 ≤ fd、bits/binary 严格、JSON number 无指数 MVP）；XML prefix→module 由 codec helper（`ResolveIdentityRefXML/ResolveInstanceIDXML`）在 `value.Parse` 前完成；LeafRefPath 精确 grammar+AST+W2 求值规则；`SchemaNode.Default/HasDefault/Defaults` 规范词法；example-system `max-elements 64` + seed + `test_seed.py`；`example-p1:ping`；harness 严格校验；e2e 黑盒外部预留端口；`test-option=set` 拒绝；`delete-config` 仅 startup；W1 允许 import value；value 缺陷由 W2 blocking 修复；`content=config` 状态路径 404；Makefile fmt 含 e2e。
 18. **第 4 轮（本轮）**：NETCONF subtree filter 专用表示 `SubtreeFilter` + `netconf.ParseSubtreeFilter`（W4 宽容解析，不经严格 codec）；RFC 7951 §6.1 int64/uint64/decimal64 JSON string（ValueKind Int64/Uint64/Decimal；IsNumber 仅 KindInt/KindUint；ParseJSON/Validate/测试）；`ietf-datastores@2018-02-14` 提升 P0 并记录 P0 import 闭包；leaf-list 逐值 op `Node.ValueOps` + EditsFromTree/value datastore 语义；base64 严格预检拒 CR/LF；instance-id 单/双引号 + `PathStep.Position`（ordered-by user only）；`ParseDefault(schema,t,module,prefixes,lexical)`（W1 prefix 映射）；`SchemaNode.OrderedBy`；相对 augment/leafref fixture + `example-augment`；leafref NodeList 透明层；RESTCONF list/leaf-list XML/JSON、POST/PUT/PATCH body、POST 409 resource-denied、content 状态码矩阵；`netconf.Capabilities/ModuleCapability` 单一来源；JSON number 严格词法；LeafRefPath 相对强制 `../`；`EditOptions.TestOnly` 明确 MVP。
-19. **本轮仍只做地基/契约/共享底层**：协议/YANG/datastore 业务仍为 stub；真实基准/协议互操作未测（§15）。
+19. **第 5+ 轮（实现与集成）**：YANG 编译器、datastore、codec、NETCONF/RESTCONF 服务端、StateProvider、CLI/SDK、内嵌模型、examples、e2e/acceptance 与 Go 基准全部落地；v2 审计修复（准入阶段超时、XML 节点上限/arena、EditAttrs 集合/leaf-list 节点级操作与空删除、anydata xmlns 自包含、union/leafref→union XML 前缀解析、create-subscription 竞态与回复顺序、基准关闭文档缓存并校验响应 payload、rss_mb 改为负载期 serving RSS、文档/CLI `--models` 语义对齐）。
+20. **真实基准/协议互操作已实测**：`bash scripts/bench.sh`、`bash scripts/acceptance.sh`、`go test -tags=e2e ./e2e/...` 均通过；实测数据与命令见 §15。
 
 ---
 
-## 15. 第 4 轮已执行校验（基础事实）
+## 15. 当前已执行校验（第 5+ 轮实现与审计修复后）
 
-环境：`go version go1.25.4 linux/amd64`；网络无法访问 `proxy.golang.org`（超时），依赖/tidy 校验使用 `GOPROXY=https://goproxy.cn,direct GOSUMDB="sum.golang.org https://sum.golang.google.cn"`；rfc-editor.org 可访问（用于核对 RFC 7950 path-arg/instance-id 语法与 RFC 8040 §4.3/§4.4/§4.9/附录 B 的 list/leaf-list XML 形态、POST 409 resource-denied、PUT/PATCH body、`<data>` 信封、content 示例）。
+环境：`go version go1.25.4 linux/amd64`，Linux 6.6.87.2-microsoft-standard-WSL2。第 4 轮记录的 stub 状态已被后续实现取代（§1.2/§10.5/§14 已同步）。
 
-- `gofmt -l cmd internal pkg bench models e2e`：无输出（`Makefile fmt` 已含 e2e）。
-- `GOTOOLCHAIN=local go build ./...`：通过（exit 0）。
-- `GOTOOLCHAIN=local go test -count=1 ./...`：通过（exit 0）；测试包：`cmd/lighty`、`internal/codec`、`internal/model`、**`internal/netconf`（新增 Capabilities 测试）**、`internal/server`、`internal/value`、`pkg/lighty`；其余 `[no test files]`。`go test -race -count=1 ./...` 通过。
-- `GOTOOLCHAIN=local go vet ./...`：通过（exit 0）。
-- `make test-harness`：`bench/test_harness.py` **8/8** 通过（约 9.4s）；`bench/test_seed.py` **4/4** 通过。
-- `make e2e`（`go test -tags=e2e ./e2e/...`）：通过（`lighty-go/e2e [no test files]`）；e2e 实现待 G4。
-- CLI（`go build -o bin/lighty ./cmd/lighty`，2,730,700 B ≈ 2.60 MiB，不含协议栈）：
-  - `bin/lighty version` → `lighty 0.1.0-dev`，exit 0；无参数 → stdout 空、exit 2；
-  - `serve --models models --netconf-addr 127.0.0.1:0 --restconf-addr 127.0.0.1:0 --username admin --password admin` → stdout 0 字节、stderr `not implemented`、exit 1；
-  - 空凭据 → exit 2；`--models /nope` → exit 1；`yang validate --models models` → stdout 0 字节、exit 1。
-- 基准（stub）：`BENCH_SKIP_BUILD=1 bash scripts/bench.sh` → stdout 0 字节、exit 1；stderr `[bench] binary_mb=2.60` 与 warm-up yang validate 失败；**真实基准未测**；`bench/data/seed.json` 已就位（5,235 B）。
-- `GOTOOLCHAIN=local GOPROXY=... go mod tidy -diff`：无输出、exit 0。`go list -m all` 因网络超时未完成；`go list -deps golang.org/x/crypto/ssh` 仅 `golang.org/x/crypto/...` 包，无 x/sys。`internal/model` `TestMemoryFootprint`：`Node=176 PathStep=64 QName=32 Value=24`。
-- **第 4 轮新增单测实测通过**：`TestNestedUnionJSONAndValidate`、`TestLeafRefToUnionJSON`、`TestRFC7951Int64Uint64DecimalJSONStrings`、`TestInstanceIDDoubleQuotesAndPosition`、`TestLeafRefPathSyntax`（含相对强制 `../`/双引号）、`TestParseDefaultExampleSystem`（含 `exsys:`/导入 `if:` prefix）、`TestSubtreeFilterClassification`、`TestNodeValueOpsCloneAndEffective`、`TestCapabilitiesOrderAndConsistency`、`internal/codec` prefix 双引号/位置用例；binary CR/LF/严格 JSON number 负例在 `value_test`。
-- `git`：第 1 轮 `8412f70`、第 2 轮 `4955204`、第 3 轮 `94bf6e6`、第 4 轮提交于本轮末尾（`git status` 干净；`reference/`、`bin/`、`.zcode/`、`__pycache__/` 被忽略）。
-
-**仍未验证（如实）**：真实协议栈的 startup_ms/rss_mb/binary_mb（含协议栈）/netconf_rps/restconf_rps/yang_parse_ms 均未实测；YANG 解析器未实现（`example-system`/`example-augment` 仅静态编写，未用 pyang/yanglint 或 W1 校验；相对 augment/相对 leafref/默认值/OrderedBy 编译待 W1 测试取证）；`models/std` 无 `.yang` 文件，`ietf-datastores` P0 闭包仅文档化，待 W7 交付并核对；协议互操作、SSH subsystem/chunked、subtree filter 解析器、RESTCONF 形态/content、RPC 注册表真实调用、StateProvider 字段合成均待 G1–G4；e2e 黑盒用例未实现；SDK 数据/RPC/通知公开 API 为 P1；`bench/data/seed.json` 仅结构性校验，未经过真实 RESTCONF 校验。
+- `go build ./...`、`go vet ./...`：通过（exit 0）；`gofmt -l cmd internal pkg bench models e2e`：无输出。
+- `go test -count=1 ./...`：全部包通过（bench、bench/loadgen、cmd/lighty、internal/codec、internal/datastore、internal/model、internal/netconf、internal/restconf、internal/server、internal/value、internal/yang、pkg/lighty）；`go test -race -count=1 ./...` 通过。
+- e2e/验收：`bash scripts/acceptance.sh` 与 `bash scripts/acceptance.sh --p1` 全部 PASS；`go test -tags=e2e ./e2e/...` 与 `go test -tags=e2e -race ./e2e/...` 通过（NETCONF/RESTCONF/跨协议/CLI/candidate/commit/discard/get-schema/RPC/notification/优雅退出）。
+- 基准：`bash scripts/bench.sh`（默认 3 次重复；loadgen 校验响应 payload；基准服务器 `LIGHTY_DISABLE_ENCODE_CACHE=1`；`rss_mb` 为负载期 serving RSS 中位数）实测输出：
+  `METRIC startup_ms=8.00`、`METRIC rss_mb=17.80`、`METRIC binary_mb=11.84`、`METRIC netconf_rps=9113`、`METRIC restconf_rps=19252`、`METRIC yang_parse_ms=7.37`、`BENCH OK`。
+- `make test-harness`：`bench/test_harness.py` 8/8 通过；`bench/test_seed.py` 4/4 通过。
+- CLI：`bin/lighty version` → `lighty 0.1.0-dev`；`bin/lighty yang validate --models models` → `OK modules=13 module-set-id=13dde730491551ea913c755e830e62634ce307dd3eb91e508ff4e1e54fb834a9`；`serve --models models --netconf-addr 127.0.0.1:0 --restconf-addr 127.0.0.1:0` → 精确 `LIGHTY READY`，SIGTERM 退出码 0；省略 `--models` 时使用内嵌模型启动。
+- 第 10 轮审计修复回归测试：`TestAdmissionPhaseTimeoutsReleaseSlots`、`TestParseXMLRejectsExcessiveNodeCount`、`TestXMLEditAttrsCollectionOpsAndEmptyDelete`、`TestEditConfigXMLEmptyDeleteAndLeafListReplace`、`TestAnydataXMLNamespacePreservation`、`TestXMLUnionIdentityRefPrefixResolution`、loadgen 坏 payload/Content-Type/empty data 负例、e2e `TestNetconfEditConfigCollectionOpsThroughRealStack`（真实 codec/datastore/NETCONF 链路）；以及既有 `TestCreateSubscriptionAndNotifications`、e2e、bench 全部通过。
+- P1 边界（confirmed-commit、通知 capability 广告、RESTCONF API YANG Patch/SSE/streams 等）按本文保持未实现；MVP 能力全部实现并有测试覆盖。
 
 ---
 

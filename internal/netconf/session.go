@@ -29,11 +29,14 @@ type session struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	mu         sync.Mutex
-	ch         ssh.Channel
-	closed     bool
-	sub        api.Subscription
-	subscribed bool
+	mu            sync.Mutex
+	ch            ssh.Channel
+	closed        bool
+	sub           api.Subscription
+	subscribed    bool
+	pendingPump   bool
+	pendingSub    api.Subscription
+	pendingFilter *model.SubtreeFilter
 
 	writeMu    sync.Mutex
 	chunked    bool
@@ -76,8 +79,9 @@ func (s *session) attachChannel(ch ssh.Channel) bool {
 }
 
 // startChannel services channel requests until subsystem netconf / shell /
-// exec is opened, then starts the NETCONF protocol loop.
-func (s *session) startChannel(ch ssh.Channel, reqs <-chan *ssh.Request) bool {
+// exec is opened, then starts the NETCONF protocol loop. channelTimer bounds
+// admission before the protocol starts and is stopped once it does.
+func (s *session) startChannel(ch ssh.Channel, reqs <-chan *ssh.Request, channelTimer *time.Timer) bool {
 	for req := range reqs {
 		start := false
 		switch req.Type {
@@ -103,6 +107,11 @@ func (s *session) startChannel(ch ssh.Channel, reqs <-chan *ssh.Request) bool {
 		if !start {
 			continue
 		}
+		// Admission is complete; the session is no longer an idle pre-protocol
+		// connection and the hello timeout now governs startup.
+		if channelTimer != nil {
+			channelTimer.Stop()
+		}
 		// Reject pty/env/window-change requests after the protocol starts; keep
 		// draining the channel request stream so the SSH channel never hangs.
 		go func() {
@@ -126,12 +135,37 @@ func (s *session) releaseResources() {
 		s.mu.Lock()
 		sub := s.sub
 		s.sub = nil
+		s.pendingPump = false
+		s.pendingSub = nil
+		s.pendingFilter = nil
 		s.mu.Unlock()
 		if sub != nil {
 			sub.Close()
 		}
 		s.srv.svc.Store.ReleaseSession(s.sid)
 	})
+}
+
+// startPendingPump launches the notification pump for a subscription created
+// by create-subscription after its rpc-reply has been written, so a notification
+// can never precede the <ok/> reply.
+func (s *session) startPendingPump() {
+	s.mu.Lock()
+	if !s.pendingPump || s.closed {
+		s.pendingPump = false
+		s.pendingSub = nil
+		s.pendingFilter = nil
+		s.mu.Unlock()
+		return
+	}
+	sub, filter := s.pendingSub, s.pendingFilter
+	s.pendingPump = false
+	s.pendingSub = nil
+	s.pendingFilter = nil
+	s.mu.Unlock()
+	if sub != nil {
+		go s.pumpNotifications(sub, filter)
+	}
 }
 
 func (s *session) close() {
@@ -280,6 +314,9 @@ func (s *session) handleRPC(msg []byte) (closeAfter bool) {
 		return true
 	}
 	releaseOutBuf(o)
+	if !closeAfter {
+		s.startPendingPump()
+	}
 	return closeAfter
 }
 

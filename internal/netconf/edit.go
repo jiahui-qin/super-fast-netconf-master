@@ -194,14 +194,16 @@ func collectNoneEdits(schema *model.Schema, path model.Path, n *model.Node, out 
 	return nil
 }
 
-// entryPath appends a keyed list step for one entry to the list collection path.
+// entryPath replaces the trailing list collection step of listPath with the
+// keyed step for one entry (or appends it when listPath does not end in the
+// list step).
 func entryPath(schema *model.Schema, listPath model.Path, listDef *model.SchemaNode, entry *model.Node) (model.Path, error) {
 	if listDef == nil {
 		return nil, model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
 			fmt.Sprintf("cannot resolve list schema for %s", listPath))
 	}
 	if len(listDef.Keys) == 0 {
-		return appendPath(listPath, model.PathStep{QName: listDef.QName}), nil
+		return replaceListStep(listPath, model.PathStep{QName: listDef.QName}), nil
 	}
 	keys := make([]model.KeyValue, 0, len(listDef.Keys))
 	for _, kq := range listDef.Keys {
@@ -226,7 +228,16 @@ func entryPath(schema *model.Schema, listPath model.Path, listDef *model.SchemaN
 		}
 		keys = append(keys, model.KeyValue{QName: keyDef.QName, Value: v})
 	}
-	return appendPath(listPath, model.PathStep{QName: listDef.QName, Keys: keys}), nil
+	return replaceListStep(listPath, model.PathStep{QName: listDef.QName, Keys: keys}), nil
+}
+
+func replaceListStep(p model.Path, step model.PathStep) model.Path {
+	if len(p) > 0 && p[len(p)-1].QName == step.QName {
+		out := p.Clone()
+		out[len(out)-1] = step
+		return out
+	}
+	return appendPath(p, step)
 }
 
 func appendPath(p model.Path, steps ...model.PathStep) model.Path {

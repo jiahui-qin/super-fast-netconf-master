@@ -346,3 +346,54 @@ func TestNetconfFramingEOMChunkedAndUTF8(t *testing.T) {
 	eom.closeSession(t)
 	chunked.closeSession(t)
 }
+
+func TestNetconfEditConfigCollectionOpsThroughRealStack(t *testing.T) {
+	h := startServer(t)
+	c := h.dialNETCONF(t, true)
+
+	c.editConfigOK(t, "running", "merge", "", exsysSystem(
+		`<hostname>coll-host</hostname>`+
+			`<dns-server>old1</dns-server><dns-server>old2</dns-server>`+
+			`<interface><name>eth0</name><mtu>1500</mtu></interface>`,
+	))
+
+	// Empty list nc:operation=delete addresses the list collection; leaf-list
+	// replace is a node-level operation (not per-value OpReplace).
+	c.editConfigOK(t, "running", "none", "", exsysSystem(
+		`<interface nc:operation="delete"/><dns-server nc:operation="replace">new1</dns-server>`,
+	))
+	r := c.getConfig(t, "running", "")
+	sys := systemFromData(t, r)
+	if got := childText(sys, "hostname"); got != "coll-host" {
+		t.Fatalf("hostname after collection ops = %q, want coll-host", got)
+	}
+	if ifaces := sys.children("interface"); len(ifaces) != 0 {
+		t.Fatalf("list collection delete left interfaces: %d\n%s", len(ifaces), r.Raw)
+	}
+	var dns []string
+	for _, d := range sys.children("dns-server") {
+		dns = append(dns, d.trimmedText())
+	}
+	if len(dns) != 1 || dns[0] != "new1" {
+		t.Fatalf("leaf-list replace values = %v, want [new1]", dns)
+	}
+
+	// Empty non-string leaf delete (<mtu nc:operation="delete"/>) works
+	// without supplying a lexical value.
+	c.editConfigOK(t, "running", "merge", "", exsysSystem(
+		`<interface><name>eth1</name><mtu>1600</mtu></interface>`,
+	))
+	c.editConfigOK(t, "running", "none", "", exsysSystem(
+		`<interface><name>eth1</name><mtu nc:operation="delete"/></interface>`,
+	))
+	r = c.getConfig(t, "running", "")
+	sys = systemFromData(t, r)
+	iface := interfaceByName(t, sys, "eth1")
+	if iface == nil {
+		t.Fatalf("eth1 missing after mtu delete:\n%s", r.Raw)
+	}
+	if mtu := iface.child("mtu"); mtu != nil {
+		t.Fatalf("empty-leaf delete left mtu = %q\n%s", mtu.trimmedText(), r.Raw)
+	}
+	c.closeSession(t)
+}

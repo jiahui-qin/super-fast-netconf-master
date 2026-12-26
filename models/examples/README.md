@@ -1,7 +1,9 @@
 # Example YANG models
 
 All files here are embedded (`models.Builtin`) and loaded by default; they are
-self-contained except `example-augment`, which imports `example-system`.
+self-contained except `example-augment`, which imports `example-system`. No
+`--models` directory or SDK `WithModels` call is required to use them; those
+options only add or override models from external directories.
 
 ## Shipped
 

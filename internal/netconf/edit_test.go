@@ -148,7 +148,6 @@ func TestEditsFromTreeNoneListEntriesAndKeys(t *testing.T) {
 	}
 	p0 := model.Path{
 		{QName: sys.QName},
-		{QName: ifaceDef.QName},
 		{QName: ifaceDef.QName, Keys: []model.KeyValue{{QName: q(modEx, "name"), Value: model.StringValue("eth0")}}},
 		{QName: adminDef.QName},
 	}
@@ -157,7 +156,6 @@ func TestEditsFromTreeNoneListEntriesAndKeys(t *testing.T) {
 	}
 	p1 := model.Path{
 		{QName: sys.QName},
-		{QName: ifaceDef.QName},
 		{QName: ifaceDef.QName, Keys: []model.KeyValue{{QName: q(modEx, "name"), Value: model.StringValue("eth1")}}},
 	}
 	if !edits[1].Path.Equal(p1) || edits[1].Op != model.OpMerge || edits[1].Node != e2 {
@@ -206,7 +204,7 @@ func TestEditsFromTreeNoneListCollectionOps(t *testing.T) {
 		if edits[i].Op != model.OpCreate || edits[i].Node != list.Entries[i] {
 			t.Fatalf("edit %d op/node = %s/%p", i, edits[i].Op, edits[i].Node)
 		}
-		if len(edits[i].Path) != 3 || edits[i].Path[2].Keys[0].Value.Str != wantKey {
+		if len(edits[i].Path) != 2 || edits[i].Path[1].Keys[0].Value.Str != wantKey {
 			t.Fatalf("edit %d path = %s", i, edits[i].Path)
 		}
 	}

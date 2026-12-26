@@ -37,11 +37,25 @@ import (
 // no implemented path returns it.
 var ErrNotImplemented = errors.New("netconf: not implemented (foundation stub)")
 
+// Admission-phase timeouts are variables so package tests can shorten them;
+// production uses the Default* constants above.
+var (
+	sshHandshakeTimeout = DefaultSSHHandshakeTimeout
+	channelOpenTimeout  = DefaultChannelTimeout
+)
+
 // Deterministic protocol defaults (docs/ARCH.md §9.1).
 const (
 	// DefaultHelloTimeout bounds the wait for the client hello after the
 	// server hello. On timeout the session is closed.
 	DefaultHelloTimeout = 10 * time.Second
+	// DefaultSSHHandshakeTimeout bounds the TCP/SSH banner, key exchange and
+	// authentication phase before a connection occupies a session slot.
+	DefaultSSHHandshakeTimeout = 10 * time.Second
+	// DefaultChannelTimeout bounds the wait after authentication for the
+	// client to open a session channel and request subsystem netconf / shell /
+	// exec. On timeout the session is closed and its slot released.
+	DefaultChannelTimeout = 10 * time.Second
 	// DefaultIdleTimeout is the maximum time without a complete inbound
 	// message before the session is closed (refreshed per message).
 	DefaultIdleTimeout = 5 * time.Minute
@@ -294,6 +308,9 @@ func (s *Server) handleConn(raw net.Conn, sshCfg *ssh.ServerConfig) {
 		delete(s.rawConns, raw)
 		s.mu.Unlock()
 	}()
+	// Bound the SSH banner/key-exchange/auth phase so silent TCP connections
+	// cannot occupy pending admission slots forever.
+	_ = raw.SetDeadline(time.Now().Add(sshHandshakeTimeout))
 	conn, chans, reqs, err := ssh.NewServerConn(raw, sshCfg)
 	if err != nil {
 		s.mu.Lock()
@@ -303,6 +320,7 @@ func (s *Server) handleConn(raw net.Conn, sshCfg *ssh.ServerConfig) {
 		s.log.Debug("netconf ssh handshake failed", "remote", raw.RemoteAddr(), "err", err)
 		return
 	}
+	_ = raw.SetDeadline(time.Time{})
 
 	s.mu.Lock()
 	s.pending--
@@ -322,6 +340,12 @@ func (s *Server) handleConn(raw net.Conn, sshCfg *ssh.ServerConfig) {
 
 	go serviceGlobalRequests(reqs)
 
+	// An authenticated connection that never opens a channel or never
+	// requests subsystem/shell/exec would otherwise hold a session slot
+	// forever. The timer closes the session, which unblocks both the channel
+	// range loop and startChannel's request loop.
+	channelTimer := time.AfterFunc(channelOpenTimeout, sess.close)
+
 	accepted := false
 	for newCh := range chans {
 		if accepted || newCh.ChannelType() != "session" {
@@ -332,7 +356,7 @@ func (s *Server) handleConn(raw net.Conn, sshCfg *ssh.ServerConfig) {
 		if err != nil {
 			continue
 		}
-		if !sess.startChannel(ch, chReqs) {
+		if !sess.startChannel(ch, chReqs, channelTimer) {
 			_ = ch.Close()
 			continue
 		}

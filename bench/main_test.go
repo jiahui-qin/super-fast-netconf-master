@@ -131,15 +131,14 @@ func fakeServe(args []string) {
 	if noise := os.Getenv("FAKE_SERVE_NOISE"); noise != "" {
 		fmt.Println(noise)
 	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
 	ready := os.Getenv("FAKE_READY_TEXT")
 	if ready == "" {
 		ready = "LIGHTY READY"
 	}
 	fmt.Println(ready)
 	os.Stdout.Sync()
-
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
 	<-sig
 	netLn.Close()
 	_ = srv.Close()

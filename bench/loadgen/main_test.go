@@ -23,6 +23,30 @@ import (
 
 const fakeHello = `<?xml version="1.0" encoding="UTF-8"?><hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability><capability>urn:ietf:params:netconf:base:1.1</capability></capabilities><session-id>42</session-id></hello>`
 
+func seededRestBody() string {
+	var b strings.Builder
+	b.WriteString(`{"example-system:system":{"hostname":"bench-router","interface":[`)
+	for i := 0; i < 32; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"name":"eth%d","mtu":1500}`, i)
+	}
+	b.WriteString(`]}}`)
+	return b.String()
+}
+
+func seededNetconfReply(id string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `<rpc-reply message-id="%s" xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><data>`, id)
+	b.WriteString(`<system xmlns="` + exsysNS + `"><hostname>bench-router</hostname>`)
+	for i := 0; i < 32; i++ {
+		fmt.Fprintf(&b, `<interface><name>eth%d</name></interface>`, i)
+	}
+	b.WriteString(`</system></data></rpc-reply>`)
+	return b.String()
+}
+
 var messageIDRe = regexp.MustCompile(`message-id="([^"]+)"`)
 
 func extractMessageID(msg []byte) string {
@@ -37,6 +61,7 @@ type fakeNetconf struct {
 	ln           net.Listener
 	cfg          *ssh.ServerConfig
 	errorReplies atomic.Bool
+	emptyReplies atomic.Bool
 	wg           sync.WaitGroup
 	mu           sync.Mutex
 	conns        []*ssh.ServerConn
@@ -170,8 +195,10 @@ func (f *fakeNetconf) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		var reply string
 		if f.errorReplies.Load() {
 			reply = fmt.Sprintf(`<rpc-reply message-id="%s" xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><rpc-error><error-type>application</error-type><error-tag>operation-failed</error-tag><error-severity>error</error-severity><error-message>fake</error-message></rpc-error></rpc-reply>`, id)
-		} else {
+		} else if f.emptyReplies.Load() {
 			reply = fmt.Sprintf(`<rpc-reply message-id="%s" xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><data/></rpc-reply>`, id)
+		} else {
+			reply = seededNetconfReply(id)
 		}
 		if err := writeChunkedMessage(w, []byte(reply)); err != nil {
 			return
@@ -285,7 +312,7 @@ func TestRestconfLoadgenSuccess(t *testing.T) {
 		}
 		requests.Add(1)
 		w.Header().Set("Content-Type", "application/yang-data+json")
-		_, _ = io.WriteString(w, `{"example-system:system":{"hostname":"bench"}}`)
+		_, _ = io.WriteString(w, seededRestBody())
 	}))
 	defer srv.Close()
 
@@ -360,6 +387,50 @@ func TestRestconfLoadgenUnreachableServer(t *testing.T) {
 	}
 }
 
+func TestRestconfLoadgenRejectsBadPayloadAndContentType(t *testing.T) {
+	cases := map[string]func(http.ResponseWriter){
+		"empty system": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/yang-data+json")
+			_, _ = io.WriteString(w, `{"example-system:system":{}}`)
+		},
+		"wrong interface count": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/yang-data+json")
+			_, _ = io.WriteString(w, `{"example-system:system":{"hostname":"bench-router","interface":[]}}`)
+		},
+		"invalid JSON": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/yang-data+json")
+			_, _ = io.WriteString(w, `{"example-system:system":`)
+		},
+		"wrong content type": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, seededRestBody())
+		},
+	}
+	for name, handle := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handle(w)
+			}))
+			defer srv.Close()
+			var out, errOut bytes.Buffer
+			code := run([]string{
+				"--protocol", "restconf",
+				"--target", strings.TrimPrefix(srv.URL, "http://"),
+				"--workers", "1",
+				"--warmup", "5ms",
+				"--duration", "40ms",
+			}, &out, &errOut)
+			if code != 1 {
+				t.Fatalf("loadgen exit = %d, want 1 (stdout=%q stderr=%q)", code, out.String(), errOut.String())
+			}
+			_, errs, _, _ := parseResultLine(t, out.String())
+			if errs <= 0 {
+				t.Fatalf("errors = %d, want > 0", errs)
+			}
+		})
+	}
+}
+
 func TestNetconfLoadgenSuccess(t *testing.T) {
 	fake := newFakeNetconf(t, "admin", "admin")
 	defer fake.close()
@@ -384,6 +455,27 @@ func TestNetconfLoadgenRPCErrorCountsErrors(t *testing.T) {
 	fake := newFakeNetconf(t, "admin", "admin")
 	defer fake.close()
 	fake.errorReplies.Store(true)
+	var out, errOut bytes.Buffer
+	code := run([]string{
+		"--protocol", "netconf",
+		"--target", fake.addr(),
+		"--workers", "2",
+		"--warmup", "10ms",
+		"--duration", "80ms",
+	}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("loadgen exit = %d, want 1", code)
+	}
+	_, errs, _, _ := parseResultLine(t, out.String())
+	if errs <= 0 {
+		t.Fatalf("errors = %d, want > 0 (stdout=%q)", errs, out.String())
+	}
+}
+
+func TestNetconfLoadgenRejectsEmptyData(t *testing.T) {
+	fake := newFakeNetconf(t, "admin", "admin")
+	defer fake.close()
+	fake.emptyReplies.Store(true)
 	var out, errOut bytes.Buffer
 	code := run([]string{
 		"--protocol", "netconf",

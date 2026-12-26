@@ -47,6 +47,10 @@ func (s *session) handleCreateSubscription(op *xmlNode) ([]*model.Error, bool) {
 		return []*model.Error{errProtocol(model.TagOperationNotSupported, "notifications are not enabled")}, false
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return []*model.Error{errApp(model.TagOperationFailed, "session is closed")}, false
+	}
 	if s.subscribed {
 		s.mu.Unlock()
 		return []*model.Error{errApp(model.TagInUse, "session already has a subscription")}, false
@@ -54,8 +58,10 @@ func (s *session) handleCreateSubscription(op *xmlNode) ([]*model.Error, bool) {
 	sub := s.svc.Events.Subscribe(256)
 	s.sub = sub
 	s.subscribed = true
+	s.pendingPump = true
+	s.pendingSub = sub
+	s.pendingFilter = filter
 	s.mu.Unlock()
-	go s.pumpNotifications(sub, filter)
 	s.out.appendString("<ok/>")
 	return nil, false
 }

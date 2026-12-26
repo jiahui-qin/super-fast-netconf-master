@@ -143,13 +143,34 @@ func (c *fakeCodec) decodeChildElement(parent *model.Node, def *model.SchemaNode
 		if len(dom.Children) > 0 {
 			return model.NewError(model.ErrorTypeApplication, model.TagBadElement, "leaf-list "+def.QName.String()+" must not have child elements")
 		}
+		if editAttrs && (op == model.OpDelete || op == model.OpRemove) && dom.Text == "" {
+			n.Op = op
+			return nil
+		}
 		v, verr := value.Parse(c.schema, def.Type, dom.Text)
 		if verr != nil {
 			return verr
 		}
+		prevLen := len(n.Values)
 		n.Values = append(n.Values, v)
 		if editAttrs {
-			n.ValueOps = append(n.ValueOps, op)
+			if op == model.OpReplace {
+				if n.Op == model.OpNone {
+					n.Op = op
+				}
+				if n.ValueOps != nil {
+					for len(n.ValueOps) < prevLen+1 {
+						n.ValueOps = append(n.ValueOps, model.OpNone)
+					}
+				}
+			} else {
+				if n.ValueOps == nil && prevLen > 0 {
+					for i := 0; i < prevLen; i++ {
+						n.ValueOps = append(n.ValueOps, model.OpNone)
+					}
+				}
+				n.ValueOps = append(n.ValueOps, op)
+			}
 		}
 	case model.SchemaList:
 		list := parent.Children[def.QName]
@@ -160,6 +181,10 @@ func (c *fakeCodec) decodeChildElement(parent *model.Node, def *model.SchemaNode
 				parent.Children = make(map[model.QName]*model.Node)
 			}
 			parent.Children[def.QName] = list
+		}
+		if editAttrs && op != model.OpNone && len(dom.Children) == 0 {
+			list.Op = op
+			return nil
 		}
 		entry := model.NewListEntry(def.QName)
 		entry.Def = def
@@ -216,6 +241,12 @@ func (c *fakeCodec) decodeDataNode(def *model.SchemaNode, dom *xmlNode, op model
 	case model.SchemaLeaf:
 		if len(dom.Children) > 0 {
 			return nil, model.NewError(model.ErrorTypeApplication, model.TagBadElement, "leaf "+def.QName.String()+" must not have child elements")
+		}
+		if op == model.OpDelete || op == model.OpRemove {
+			n := model.NewLeaf(def.QName, model.Value{})
+			n.Def = def
+			n.Op = op
+			return n, nil
 		}
 		v, err := value.Parse(c.schema, def.Type, dom.Text)
 		if err != nil {

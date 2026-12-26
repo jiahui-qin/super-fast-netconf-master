@@ -2,10 +2,10 @@
 //
 // Fixed CLI contract (docs/ARCH.md §11):
 //
-//	lighty serve --models <dir> --netconf-addr 127.0.0.1:8300 \
+//	lighty serve [--models <dir>] --netconf-addr 127.0.0.1:8300 \
 //	    --restconf-addr 127.0.0.1:8181 --username admin --password admin \
 //	    [--host-key <pem>]
-//	    Loads the embedded models plus <dir>, starts NETCONF and RESTCONF,
+//	    Loads the embedded models plus optional <dir>, starts NETCONF and RESTCONF,
 //	    prints exactly "LIGHTY READY" to stdout once both listeners are
 //	    ready, then blocks until SIGINT/SIGTERM and shuts down gracefully.
 //	lighty yang validate --models <dir>
@@ -34,7 +34,7 @@ import (
 )
 
 const usageText = `usage:
-  lighty serve --models <dir> [--netconf-addr 127.0.0.1:8300] [--restconf-addr 127.0.0.1:8181] [--username admin] [--password admin] [--host-key <pem>]
+  lighty serve [--models <dir>] [--netconf-addr 127.0.0.1:8300] [--restconf-addr 127.0.0.1:8181] [--username admin] [--password admin] [--host-key <pem>]
   lighty yang validate --models <dir>
   lighty version
 `

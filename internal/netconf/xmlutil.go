@@ -172,12 +172,53 @@ func equalStringBytes(b []byte, s string) bool {
 	return true
 }
 
+// maxXMLNodes bounds the number of start elements in one inbound NETCONF
+// message. Without it, an 8 MiB payload of tiny elements could allocate
+// hundreds of MB of xmlNode arena before structural validation rejects it.
+const maxXMLNodes = 1 << 16
+
+// xmlArena stores xmlNode values in fixed-size chunks so returned pointers
+// stay stable without preallocating based on untrusted input's '<' count.
+type xmlArena struct {
+	blocks [][]xmlNode
+	cur    []xmlNode
+	n      int
+}
+
+func (a *xmlArena) alloc(local string, parent *xmlNode) (*xmlNode, bool) {
+	if a.n >= maxXMLNodes {
+		return nil, false
+	}
+	if len(a.cur) == cap(a.cur) {
+		size := 32
+		if a.n > 0 {
+			size = cap(a.cur) * 2
+			if size > 1024 {
+				size = 1024
+			}
+		}
+		a.cur = make([]xmlNode, 0, size)
+		a.blocks = append(a.blocks, a.cur)
+	}
+	a.cur = append(a.cur, xmlNode{Local: local, parent: parent})
+	a.n++
+	return &a.cur[len(a.cur)-1], true
+}
+
+func tooManyXMLNodesErr() error {
+	return fmt.Errorf("XML document exceeds the maximum of %d elements", maxXMLNodes)
+}
+
 // parseXML parses a complete XML document into a namespace-resolved DOM. It
 // rejects DTD directives (no XXE), multiple roots, non-whitespace text outside
 // the root and unbound namespace prefixes (including on attributes).
 func parseXML(data []byte) (*xmlNode, error) {
-	if root, ok := parseXMLFast(data); ok {
+	root, err := parseXMLFast(data)
+	if err == nil {
 		return root, nil
+	}
+	if !errors.Is(err, errFastFallback) {
+		return nil, err
 	}
 	return parseXMLSlow(data)
 }
@@ -186,21 +227,7 @@ func parseXMLSlow(data []byte) (*xmlNode, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = true
 
-	// Bound the number of start elements so all xmlNode values can live in a
-	// single arena allocation and returned parent/child pointers stay stable.
-	est := 0
-	for i := 0; i < len(data); i++ {
-		if data[i] != '<' || i+1 >= len(data) {
-			continue
-		}
-		switch data[i+1] {
-		case '/', '!', '?':
-		default:
-			est++
-		}
-	}
-	nodes := make([]xmlNode, 0, est)
-
+	var arena xmlArena
 	var root *xmlNode
 	var stackArr [8]*xmlNode
 	stack := stackArr[:0]
@@ -231,11 +258,10 @@ func parseXMLSlow(data []byte) (*xmlNode, error) {
 			if len(stack) > 0 {
 				parent = stack[len(stack)-1]
 			}
-			if len(nodes) == cap(nodes) {
-				return nil, errors.New("malformed XML document")
+			node, ok := arena.alloc(t.Name.Local, parent)
+			if !ok {
+				return nil, tooManyXMLNodesErr()
 			}
-			nodes = append(nodes, xmlNode{Local: t.Name.Local, parent: parent})
-			node := &nodes[len(nodes)-1]
 			cur := dec.InputOffset()
 			rawStart := data[prev:cur]
 			// Collect namespace declarations from this start tag.

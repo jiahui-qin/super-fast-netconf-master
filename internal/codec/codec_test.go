@@ -2,6 +2,7 @@ package codec
 
 import (
 	"bytes"
+	"encoding/xml"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +10,31 @@ import (
 	"lighty-go/internal/api"
 	"lighty-go/internal/model"
 )
+
+type testXMLNode struct {
+	XMLName  xml.Name
+	Children []testXMLNode `xml:",any"`
+}
+
+func parseTestXML(data []byte) (*testXMLNode, error) {
+	var root testXMLNode
+	if err := xml.Unmarshal(data, &root); err != nil {
+		return nil, err
+	}
+	return &root, nil
+}
+
+func (n *testXMLNode) childNS(local, space string) *testXMLNode {
+	if n == nil {
+		return nil
+	}
+	for i := range n.Children {
+		if n.Children[i].XMLName.Local == local && n.Children[i].XMLName.Space == space {
+			return &n.Children[i]
+		}
+	}
+	return nil
+}
 
 const (
 	sysMod  = "example-system"
@@ -80,6 +106,7 @@ func richSchemaFixture() *richFixture {
 	unionT := &model.Type{Kind: model.TypeUnion, Union: []*model.Type{uint16T, {Kind: model.TypeString, Lengths: []model.Range{{Min: "1", Max: "64"}}}}}
 	idrefT := &model.Type{Kind: model.TypeIdentityRef, IdentityBases: []model.QName{{Module: sysMod, Name: baseIID}}}
 	iidT := &model.Type{Kind: model.TypeInstanceIdentifier}
+	unionIDT := &model.Type{Kind: model.TypeUnion, Union: []*model.Type{idrefT, strT}}
 
 	m.system = mkContainer(model.QName{Module: sysMod, Name: "system"}, true)
 	m.system.Presence = true
@@ -121,6 +148,11 @@ func richSchemaFixture() *richFixture {
 	} {
 		addSchemaChild(m.system, l)
 	}
+	unionIDDef := mkLeaf(model.QName{Module: sysMod, Name: "union-id"}, unionIDT, true)
+	addSchemaChild(m.system, unionIDDef)
+	lrUnion := &model.Type{Kind: model.TypeLeafRef,
+		LeafRefPath: "/example-system:system/example-system:union-id", LeafRefTarget: unionIDDef}
+	addSchemaChild(m.system, mkLeaf(model.QName{Module: sysMod, Name: "union-id-ref"}, lrUnion, true))
 
 	choice := &model.SchemaNode{
 		QName: model.QName{Module: sysMod, Name: "address-family"},
@@ -1370,5 +1402,127 @@ func TestScalarEscapingRoundTrip(t *testing.T) {
 		if got == nil || got.Value != model.StringValue(special) {
 			t.Fatalf("%s roundtrip = %+v, want %q", enc, got, special)
 		}
+	}
+}
+
+func TestXMLEditAttrsCollectionOpsAndEmptyDelete(t *testing.T) {
+	f := richSchemaFixture()
+	nc := `xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0"`
+	doc := `<config xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><system xmlns="` + sysNS + `" ` + nc + `>
+  <interface nc:operation="delete"/>
+  <count32 nc:operation="delete"/>
+  <dns-server nc:operation="replace">a</dns-server>
+  <dns-server>b</dns-server>
+</system></config>`
+	tr, err := f.codec.DecodeTree([]byte(doc), model.EncodingXML, api.DecodeOptions{Wrapper: true, EditAttrs: true})
+	if err != nil {
+		t.Fatalf("DecodeTree edit collection ops: %v", err)
+	}
+	sys := tr.Root.Child(f.system.QName)
+	iface := sys.Child(f.iface.QName)
+	if iface == nil || iface.Kind != model.NodeList || iface.Op != model.OpDelete || len(iface.Entries) != 0 {
+		t.Fatalf("empty list delete = %+v", iface)
+	}
+	countDef := model.QName{Module: sysMod, Name: "count32"}
+	count := sys.Child(countDef)
+	if count == nil || count.Kind != model.NodeLeaf || count.Op != model.OpDelete {
+		t.Fatalf("empty leaf delete = %+v", count)
+	}
+	dns := sys.Child(f.dns.QName)
+	if dns == nil || dns.Op != model.OpReplace || len(dns.Values) != 2 {
+		t.Fatalf("leaf-list replace = %+v", dns)
+	}
+	for _, vop := range dns.ValueOps {
+		if vop != model.OpNone {
+			t.Fatalf("leaf-list replace has per-value op %v", vop)
+		}
+	}
+	// Round-trip through the encoder and decoder preserves the operations.
+	enc, err := f.codec.EncodeTree(tr, model.EncodingXML, api.EncodeOptions{})
+	if err != nil {
+		t.Fatalf("EncodeTree edit collection ops: %v", err)
+	}
+	es := string(enc)
+	for _, want := range []string{
+		`nc:operation="delete"`,
+		`nc:operation="replace"`,
+	} {
+		if !strings.Contains(es, want) {
+			t.Errorf("encoded edit missing %s:\n%s", want, es)
+		}
+	}
+	tr2, err := f.codec.DecodeTree(enc, model.EncodingXML, api.DecodeOptions{EditAttrs: true})
+	if err != nil {
+		t.Fatalf("DecodeTree encoded collection ops: %v", err)
+	}
+	sys2 := tr2.Root.Child(f.system.QName)
+	if got := sys2.Child(f.iface.QName); got == nil || got.Op != model.OpDelete || len(got.Entries) != 0 {
+		t.Fatalf("roundtrip list delete = %+v", got)
+	}
+	if got := sys2.Child(countDef); got == nil || got.Op != model.OpDelete {
+		t.Fatalf("roundtrip leaf delete = %+v", got)
+	}
+	if got := sys2.Child(f.dns.QName); got == nil || got.Op != model.OpReplace || len(got.Values) != 2 {
+		t.Fatalf("roundtrip leaf-list replace = %+v", got)
+	}
+}
+
+func TestAnydataXMLNamespacePreservation(t *testing.T) {
+	f := richSchemaFixture()
+	// Prefix declared on the anydata element itself must stay bound in Raw.
+	in := `<opaque xmlns="` + sysNS + `" xmlns:p="urn:other"><p:x/></opaque>`
+	n, err := f.codec.DecodeNode([]byte(in), model.EncodingXML, f.opaque, api.DecodeOptions{})
+	if err != nil {
+		t.Fatalf("DecodeNode anydata prefix: %v", err)
+	}
+	if !bytes.Contains(n.Raw, []byte(`xmlns:p="urn:other"`)) {
+		t.Fatalf("anydata Raw lost prefix binding: %q", n.Raw)
+	}
+	out, err := f.codec.EncodeNode(n, model.EncodingXML, api.EncodeOptions{})
+	if err != nil {
+		t.Fatalf("EncodeNode anydata prefix: %v", err)
+	}
+	root, err := parseTestXML(out)
+	if err != nil {
+		t.Fatalf("encoded anydata not well-formed: %v\n%s", err, out)
+	}
+	if root.childNS("x", "urn:other") == nil {
+		t.Fatalf("encoded anydata prefix did not resolve to urn:other: %s", out)
+	}
+	// Non-default ancestor/default namespace must be preserved for unprefixed
+	// inner elements.
+	in2 := `<ex:opaque xmlns:ex="` + sysNS + `" xmlns="urn:other"><x/></ex:opaque>`
+	n2, err := f.codec.DecodeNode([]byte(in2), model.EncodingXML, f.opaque, api.DecodeOptions{})
+	if err != nil {
+		t.Fatalf("DecodeNode anydata default ns: %v", err)
+	}
+	if !bytes.Contains(n2.Raw, []byte(`xmlns="urn:other"`)) {
+		t.Fatalf("anydata Raw lost default namespace: %q", n2.Raw)
+	}
+	out2, err := f.codec.EncodeNode(n2, model.EncodingXML, api.EncodeOptions{})
+	if err != nil {
+		t.Fatalf("EncodeNode anydata default ns: %v", err)
+	}
+	if _, err := parseTestXML(out2); err != nil {
+		t.Fatalf("encoded anydata default ns not well-formed: %v\n%s", err, out2)
+	}
+}
+
+func TestXMLUnionIdentityRefPrefixResolution(t *testing.T) {
+	f := richSchemaFixture()
+	doc := `<system xmlns="` + sysNS + `" xmlns:ex="` + sysNS + `"><union-id>ex:ethernet</union-id><union-id-ref>ex:loopback</union-id-ref></system>`
+	tr, err := f.codec.DecodeTree([]byte(doc), model.EncodingXML, api.DecodeOptions{})
+	if err != nil {
+		t.Fatalf("DecodeTree union identityref: %v", err)
+	}
+	sys := tr.Root.Child(f.system.QName)
+	for _, name := range []string{"union-id", "union-id-ref"} {
+		leaf := sys.Child(model.QName{Module: sysMod, Name: name})
+		if leaf == nil || leaf.Value.Kind != model.KindIdentityRef {
+			t.Fatalf("%s = %+v, want identityref value", name, leaf)
+		}
+	}
+	if got := sys.Child(model.QName{Module: sysMod, Name: "union-id"}).Value.Str; got != "example-system:ethernet" {
+		t.Fatalf("union-id = %q, want example-system:ethernet", got)
 	}
 }

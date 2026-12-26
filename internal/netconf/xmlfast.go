@@ -1,12 +1,19 @@
 package netconf
 
+import "errors"
+
+// errFastFallback signals that parseXMLFast saw a construct outside its
+// conservative subset and parseXML should retry with parseXMLSlow.
+var errFastFallback = errors.New("fast XML parser fallback")
+
 // parseXMLFast is a conservative fast scanner for simple, well-formed XML
 // messages (the common NETCONF RPC shape): ASCII, no entity references,
 // comments, CDATA, processing instructions or directives, and element/
 // attribute names limited to a plain ASCII subset. On any construct outside
-// that subset it returns ok=false so parseXML falls back to the general
+// that subset it returns errFastFallback so parseXML falls back to the general
 // encoding/xml-based parser, which preserves exact error diagnostics and
-// handling for complex documents.
+// handling for complex documents. Hard resource limits (too many elements)
+// are returned as real errors without a fallback parse.
 
 type fastAttr struct {
 	prefix string
@@ -75,41 +82,33 @@ func readFastName(data []byte, i int) (prefix, local string, end int, ok bool) {
 	return "", string(data[start:i]), i, true
 }
 
-func parseXMLFast(data []byte) (*xmlNode, bool) {
+func parseXMLFast(data []byte) (*xmlNode, error) {
 	if len(data) < 3 || data[0] != '<' {
-		return nil, false
+		return nil, errFastFallback
 	}
 	if data[1] == '?' || data[1] == '!' {
-		return nil, false
+		return nil, errFastFallback
 	}
 	// Pre-scan: reject constructs the fast path does not model (entities,
-	// non-ASCII, CR, illegal control characters, comments/CDATA/PI/DTD), and
-	// bound the start-element count for the node arena.
-	est := 0
+	// non-ASCII, CR, illegal control characters, comments/CDATA/PI/DTD).
 	for i := 0; i < len(data); i++ {
 		c := data[i]
 		if c == '&' || c >= 0x80 || c == '\r' {
-			return nil, false
+			return nil, errFastFallback
 		}
 		if c < 0x20 && c != '\t' && c != '\n' {
-			return nil, false
+			return nil, errFastFallback
 		}
 		if c == '<' {
 			if i+1 >= len(data) {
-				return nil, false
+				return nil, errFastFallback
 			}
 			if data[i+1] == '!' || data[i+1] == '?' {
-				return nil, false
-			}
-			if data[i+1] != '/' {
-				est++
+				return nil, errFastFallback
 			}
 		}
 	}
-	if est == 0 {
-		return nil, false
-	}
-	nodes := make([]xmlNode, 0, est)
+	var arena xmlArena
 	var root *xmlNode
 	rootClosed := false
 	var frameArr [8]fastFrame
@@ -125,7 +124,7 @@ func parseXMLFast(data []byte) (*xmlNode, bool) {
 			seg := data[start:i]
 			if len(frames) == 0 {
 				if hasNonWSBytes(seg) {
-					return nil, false
+					return nil, errFastFallback
 				}
 				continue
 			}
@@ -137,29 +136,29 @@ func parseXMLFast(data []byte) (*xmlNode, bool) {
 			continue
 		}
 		if i+1 >= len(data) {
-			return nil, false
+			return nil, errFastFallback
 		}
 		switch data[i+1] {
 		case '/':
 			i += 2
 			pfx, local, end, ok := readFastName(data, i)
 			if !ok {
-				return nil, false
+				return nil, errFastFallback
 			}
 			i = end
 			for i < len(data) && isXMLSpace(data[i]) {
 				i++
 			}
 			if i >= len(data) || data[i] != '>' {
-				return nil, false
+				return nil, errFastFallback
 			}
 			i++
 			if len(frames) == 0 {
-				return nil, false
+				return nil, errFastFallback
 			}
 			fr := frames[len(frames)-1]
 			if fr.prefix != pfx || fr.node.Local != local {
-				return nil, false
+				return nil, errFastFallback
 			}
 			fr.node.Raw = data[fr.start:i]
 			frames = frames[:len(frames)-1]
@@ -167,26 +166,25 @@ func parseXMLFast(data []byte) (*xmlNode, bool) {
 				rootClosed = true
 			}
 		case '!', '?':
-			return nil, false
+			return nil, errFastFallback
 		default:
 			start := i
 			i++
 			pfx, local, end, ok := readFastName(data, i)
 			if !ok {
-				return nil, false
+				return nil, errFastFallback
 			}
 			i = end
 			var parent *xmlNode
 			if len(frames) > 0 {
 				parent = frames[len(frames)-1].node
 			} else if root != nil || rootClosed {
-				return nil, false
+				return nil, errFastFallback
 			}
-			if len(nodes) == cap(nodes) {
-				return nil, false
+			node, nok := arena.alloc(local, parent)
+			if !nok {
+				return nil, tooManyXMLNodesErr()
 			}
-			nodes = append(nodes, xmlNode{Local: local, parent: parent})
-			node := &nodes[len(nodes)-1]
 
 			var rawAttrs [8]fastAttr
 			nRaw := 0
@@ -197,7 +195,7 @@ func parseXMLFast(data []byte) (*xmlNode, bool) {
 					i++
 				}
 				if i >= len(data) {
-					return nil, false
+					return nil, errFastFallback
 				}
 				if data[i] == '>' {
 					i++
@@ -209,28 +207,28 @@ func parseXMLFast(data []byte) (*xmlNode, bool) {
 						selfClose = true
 						break
 					}
-					return nil, false
+					return nil, errFastFallback
 				}
 				if i == wsStart {
-					return nil, false
+					return nil, errFastFallback
 				}
 				apfx, alocal, aend, aok := readFastName(data, i)
 				if !aok {
-					return nil, false
+					return nil, errFastFallback
 				}
 				i = aend
 				for i < len(data) && isXMLSpace(data[i]) {
 					i++
 				}
 				if i >= len(data) || data[i] != '=' {
-					return nil, false
+					return nil, errFastFallback
 				}
 				i++
 				for i < len(data) && isXMLSpace(data[i]) {
 					i++
 				}
 				if i >= len(data) || (data[i] != '"' && data[i] != '\'') {
-					return nil, false
+					return nil, errFastFallback
 				}
 				quote := data[i]
 				i++
@@ -238,19 +236,19 @@ func parseXMLFast(data []byte) (*xmlNode, bool) {
 				for i < len(data) && data[i] != quote {
 					c := data[i]
 					if c == '<' || c == '\t' || c == '\n' {
-						return nil, false
+						return nil, errFastFallback
 					}
 					i++
 				}
 				if i >= len(data) {
-					return nil, false
+					return nil, errFastFallback
 				}
 				val := string(data[vstart:i])
 				i++
 				if apfx == "" && alocal == "xmlns" {
 					for _, d := range node.decls {
 						if d.prefix == "" {
-							return nil, false
+							return nil, errFastFallback
 						}
 					}
 					node.decls = append(node.decls, xmlDecl{prefix: "", uri: val})
@@ -259,7 +257,7 @@ func parseXMLFast(data []byte) (*xmlNode, bool) {
 				if apfx == "xmlns" {
 					for _, d := range node.decls {
 						if d.prefix == alocal {
-							return nil, false
+							return nil, errFastFallback
 						}
 					}
 					node.decls = append(node.decls, xmlDecl{prefix: alocal, uri: val})
@@ -267,11 +265,11 @@ func parseXMLFast(data []byte) (*xmlNode, bool) {
 				}
 				for k := 0; k < nRaw; k++ {
 					if rawAttrs[k].prefix == apfx && rawAttrs[k].local == alocal {
-						return nil, false
+						return nil, errFastFallback
 					}
 				}
 				if nRaw == len(rawAttrs) {
-					return nil, false
+					return nil, errFastFallback
 				}
 				rawAttrs[nRaw] = fastAttr{prefix: apfx, local: alocal, val: val}
 				nRaw++
@@ -280,7 +278,7 @@ func parseXMLFast(data []byte) (*xmlNode, bool) {
 			if pfx != "" {
 				uri, found := node.lookupPrefix(pfx, nil)
 				if !found || uri == "" {
-					return nil, false
+					return nil, errFastFallback
 				}
 				node.Space = uri
 			} else {
@@ -296,7 +294,7 @@ func parseXMLFast(data []byte) (*xmlNode, bool) {
 					} else {
 						uri, found := node.lookupPrefix(ra.prefix, nil)
 						if !found {
-							return nil, false
+							return nil, errFastFallback
 						}
 						space = uri
 					}
@@ -332,7 +330,7 @@ func parseXMLFast(data []byte) (*xmlNode, bool) {
 		}
 	}
 	if root == nil || !rootClosed || len(frames) != 0 {
-		return nil, false
+		return nil, errFastFallback
 	}
-	return root, true
+	return root, nil
 }

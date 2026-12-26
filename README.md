@@ -9,15 +9,17 @@ easier to use and fast:
 | Cold start to serving | < 50 ms |
 | Resident RSS | < 30 MB |
 | Single binary size | < 15 MB |
-| NETCONF `get`/`get-config` throughput | 10k–50k rpc/s (measured, see below) |
+| NETCONF/RESTCONF throughput | target 10k–50k rpc/s; measured 9.1k NETCONF / 19.3k RESTCONF with codec path uncached (see below) |
 
-> **Status (app/SDK/CLI draft):** runtime assembly (`internal/server`), the
-> embeddable SDK (`pkg/lighty`), the CLI (`cmd/lighty`), the standard/example
-> YANG models (`models/`) and runnable examples (`examples/`) are implemented
-> against the frozen contracts in [`docs/ARCH.md`](docs/ARCH.md). The YANG
-> compiler, datastore, codec, NETCONF and RESTCONF packages land in parallel
-> milestones; integration fixes are tracked outside this draft. This README
-> will be rewritten in the documentation milestone.
+> **Status (implemented):** the full runtime is implemented and tested against
+> [`docs/ARCH.md`](docs/ARCH.md): YANG 1.0/1.1 compiler (`internal/yang`),
+> in-memory COW datastore (`internal/datastore`), RFC 7950/7951 codec
+> (`internal/codec`), NETCONF-over-SSH server (`internal/netconf`), RESTCONF
+> HTTP server (`internal/restconf`), runtime assembly (`internal/server`),
+> embeddable SDK (`pkg/lighty`), CLI (`cmd/lighty`), embedded models
+> (`models/`) and runnable examples (`examples/`). Local checks pass:
+> `go build ./...`, `go vet ./...`, `go test ./...`, `bash scripts/acceptance.sh`
+> (e2e) and `bash scripts/bench.sh`.
 
 ## Quick start (CLI)
 
@@ -37,11 +39,14 @@ bin/lighty serve --models models \
 # SIGINT/SIGTERM -> graceful shutdown (5 s budget), exit 0
 ```
 
-Flags (fixed contract, `docs/ARCH.md` §11): `--models <dir>`,
-`--netconf-addr` (default `127.0.0.1:8300`), `--restconf-addr` (default
-`127.0.0.1:8181`), `--username` (default `admin`), `--password` (default
-`admin`), optional `--host-key <pem>` (otherwise an ephemeral Ed25519 host key
-is generated). stdout carries only the contract lines (`LIGHTY READY`,
+Flags (fixed contract, `docs/ARCH.md` §11): `--models <dir>` is optional for
+`serve` — when omitted, only the embedded `models/std` + `models/examples` are
+loaded; when given it must be an existing directory and adds/overrides YANG
+modules from it. `--netconf-addr` (default `127.0.0.1:8300`),
+`--restconf-addr` (default `127.0.0.1:8181`), `--username` (default `admin`),
+`--password` (default `admin`), optional `--host-key <pem>` (otherwise an
+ephemeral Ed25519 host key is generated). For `yang validate`, `--models <dir>`
+is required. stdout carries only the contract lines (`LIGHTY READY`,
 `OK modules=...`, `lighty <version>`); logs and diagnostics go to stderr.
 Exit codes: 0 success, 1 runtime/validation failure, 2 usage error.
 
@@ -49,7 +54,6 @@ Exit codes: 0 success, 1 runtime/validation failure, 2 usage error.
 
 ```go
 cfg := lighty.DefaultConfig().
-    WithModels("models").
     WithNetconfAddr("127.0.0.1:8300").
     WithRestconfAddr("127.0.0.1:8181").
     WithCredentials("admin", "admin")
@@ -66,6 +70,10 @@ tree, _ := ctrl.DataStore().Snapshot(lighty.DatastoreRunning)
   (plus `WithDisableAuth`, `WithHostKeyPath`, `WithLogger`) return a modified
   `Config`. The same names exist as `lighty.Option` values for
   `lighty.Start(cfg, lighty.WithCredentials("u", "p"))`.
+- Models are embedded in the binary (`models/std` + `models/examples`) and are
+  always loaded; a working copy of this repository is **not** required at
+  runtime. `WithModels("dir")` is optional and only adds/overrides additional
+  YANG modules from directories (the same applies to CLI `serve --models`).
 - `Start(cfg)` loads models and starts NETCONF + RESTCONF, returning once both
   listeners are bound. `New(cfg)` + `Controller.Start(ctx)` or
   `StartContext(ctx, cfg)` bound startup with a caller context.
@@ -82,6 +90,26 @@ tree, _ := ctrl.DataStore().Snapshot(lighty.DatastoreRunning)
 - `DisableAuth` is the only way to disable authentication; when false, empty
   credentials default to `admin/admin` and setting only one is an error.
 - See [`examples/embed/main.go`](examples/embed/main.go).
+
+## Performance (local measurement)
+
+Measured with `bash scripts/bench.sh` (median of 3 runs per metric; loadgen
+responses validated; benchmark server runs with `LIGHTY_DISABLE_ENCODE_CACHE=1`
+so load runs measure codec/datastore work rather than document-cache hits;
+`rss_mb` is serving-process VmRSS sampled after each loadgen run):
+
+| Metric | Measured |
+|---|---|
+| `startup_ms` | 8.00 ms |
+| `rss_mb` (serving, after load) | 17.80 MiB |
+| `binary_mb` | 11.84 MiB |
+| `netconf_rps` (get-config, 16 SSH sessions) | 9113 |
+| `restconf_rps` (GET, 16 keep-alive workers) | 19252 |
+| `yang_parse_ms` | 7.37 ms |
+
+Environment: `go1.25.4 linux/amd64`, Linux 6.6.87.2-microsoft-standard-WSL2.
+Exact metric definitions and tunables are in [`bench/README.md`](bench/README.md)
+and `docs/ARCH.md` §10.3.
 
 ## Models
 
@@ -107,7 +135,7 @@ tree, _ := ctrl.DataStore().Snapshot(lighty.DatastoreRunning)
 | `examples/netconf/main.go` | NETCONF over SSH client (`subsystem netconf`, EOM) |
 | `examples/restconf.sh` | curl walkthrough (host-meta, PUT/GET/DELETE, state) |
 | `examples/data/*.json` | Sample `example-system` / `example-device` payloads |
-| `examples/config.json` | Reference mapping of SDK config fields |
+| `examples/config.json` | Reference mapping of SDK config fields (`"models": []` means embedded models only; no extra directories) |
 
 ## Layout
 

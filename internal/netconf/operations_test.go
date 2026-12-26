@@ -298,3 +298,54 @@ func TestValidateCommitDiscardChanges(t *testing.T) {
 	}
 	c.closeSession()
 }
+
+func TestEditConfigXMLEmptyDeleteAndLeafListReplace(t *testing.T) {
+	ts := startTestServer(t, nil)
+	c := ts.newClient(t, true)
+	xmlCfg := `<system xmlns="` + nsEx + `" xmlns:nc="` + xmlnsBase10 + `">` +
+		`<interface nc:operation="delete"/>` +
+		`<mtu nc:operation="delete"/>` +
+		`<dns-server nc:operation="replace">a</dns-server>` +
+		`<dns-server>b</dns-server>` +
+		`</system>`
+	c.rpcExpectOK(`<edit-config><target><running/></target><config>` + xmlCfg + `</config></edit-config>`)
+	calls := ts.store.editCalls()
+	if len(calls) != 1 || len(calls[0].edits) != 1 {
+		t.Fatalf("edit calls = %+v", calls)
+	}
+	sys := calls[0].edits[0].Node
+	if sys == nil {
+		t.Fatal("edit payload is nil")
+	}
+	iface := sys.Children[q(modEx, "interface")]
+	if iface == nil || iface.Kind != model.NodeList || iface.Op != model.OpDelete || len(iface.Entries) != 0 {
+		t.Fatalf("empty list delete payload = %+v", iface)
+	}
+	mtu := sys.Children[q(modEx, "mtu")]
+	if mtu == nil || mtu.Kind != model.NodeLeaf || mtu.Op != model.OpDelete {
+		t.Fatalf("empty leaf delete payload = %+v", mtu)
+	}
+	dns := sys.Children[q(modEx, "dns-server")]
+	if dns == nil || dns.Kind != model.NodeLeafList || dns.Op != model.OpReplace || len(dns.Values) != 2 {
+		t.Fatalf("leaf-list replace payload = %+v", dns)
+	}
+
+	// default-operation=none emits collection-path edits without requiring a
+	// list key for an empty list delete.
+	before := len(ts.store.editCalls())
+	c.rpcExpectOK(`<edit-config><target><running/></target><default-operation>none</default-operation><config>` + xmlCfg + `</config></edit-config>`)
+	calls = ts.store.editCalls()
+	if len(calls)-before != 1 {
+		t.Fatalf("none edit calls = %d, want 1", len(calls)-before)
+	}
+	edits := calls[len(calls)-1].edits
+	if len(edits) != 3 {
+		t.Fatalf("none edits = %+v", edits)
+	}
+	for _, ed := range edits {
+		if ed.Op != model.OpDelete && ed.Op != model.OpReplace {
+			t.Fatalf("none edit op = %s, want delete/replace", ed.Op)
+		}
+	}
+	c.closeSession()
+}

@@ -11,6 +11,7 @@ package codec
 
 import (
 	"io"
+	"os"
 	"sort"
 	"sync"
 
@@ -21,12 +22,13 @@ import (
 // Codec encodes and decodes documents against a compiled schema. It is safe
 // for concurrent use: all caches are immutable after New.
 type Codec struct {
-	schema    *model.Schema
-	modByName map[string]*model.Module
-	modByNS   map[string]*model.Module
-	kids      map[*model.SchemaNode]*childOrder
-	kidsOnce  sync.Once
-	modOnce   sync.Once
+	schema          *model.Schema
+	modByName       map[string]*model.Module
+	modByNS         map[string]*model.Module
+	kids            map[*model.SchemaNode]*childOrder
+	kidsOnce        sync.Once
+	modOnce         sync.Once
+	disableDocCache bool
 }
 
 // childOrderFor returns the precomputed ordered data children for def,
@@ -97,9 +99,15 @@ func buildChildOrder(def *model.SchemaNode) *childOrder {
 	return &childOrder{children: list}
 }
 
-// New returns a Codec bound to schema.
+// New returns a Codec bound to schema. Setting LIGHTY_DISABLE_ENCODE_CACHE=1
+// disables complete-document response caching (used by bench load runs so the
+// measured request path exercises encoding instead of cache hits).
 func New(schema *model.Schema) *Codec {
-	return &Codec{schema: schema}
+	return &Codec{schema: schema, disableDocCache: os.Getenv("LIGHTY_DISABLE_ENCODE_CACHE") == "1"}
+}
+
+func (c *Codec) documentCacheEnabled() bool {
+	return c != nil && !c.disableDocCache
 }
 
 func (c *Codec) buildModuleIndex() {
@@ -291,7 +299,7 @@ func encodeDocumentKey(c *Codec, enc model.Encoding, tree bool, opts api.EncodeO
 // CachedTreeDocument returns previously encoded bytes for an immutable tree,
 // if available for enc/opts. Callers must not mutate the returned slice.
 func (c *Codec) CachedTreeDocument(tree *model.Tree, enc model.Encoding, opts api.EncodeOptions) ([]byte, bool) {
-	if c == nil || tree == nil || tree.Root == nil || !enc.Valid() {
+	if !c.documentCacheEnabled() || tree == nil || tree.Root == nil || !enc.Valid() {
 		return nil, false
 	}
 	return tree.Root.CachedDocument(encodeDocumentKey(c, enc, true, opts))
@@ -300,7 +308,7 @@ func (c *Codec) CachedTreeDocument(tree *model.Tree, enc model.Encoding, opts ap
 // CachedNodeDocument returns previously encoded bytes for an immutable node,
 // if available for enc/opts. Callers must not mutate the returned slice.
 func (c *Codec) CachedNodeDocument(node *model.Node, enc model.Encoding, opts api.EncodeOptions) ([]byte, bool) {
-	if c == nil || node == nil || !enc.Valid() {
+	if !c.documentCacheEnabled() || node == nil || !enc.Valid() {
 		return nil, false
 	}
 	return node.CachedDocument(encodeDocumentKey(c, enc, false, opts))
@@ -337,9 +345,13 @@ func (c *Codec) AppendTree(dst []byte, tree *model.Tree, enc model.Encoding, opt
 		return dst, model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
 			"codec: cannot encode a nil tree or root")
 	}
-	key := encodeDocumentKey(c, enc, true, opts)
-	if out, ok := appendCachedDocument(dst, tree.Root, key); ok {
-		return out, nil
+	useCache := c.documentCacheEnabled()
+	var key model.EncodeCacheKey
+	if useCache {
+		key = encodeDocumentKey(c, enc, true, opts)
+		if out, ok := appendCachedDocument(dst, tree.Root, key); ok {
+			return out, nil
+		}
 	}
 	orig := len(dst)
 	var out []byte
@@ -362,7 +374,9 @@ func (c *Codec) AppendTree(dst []byte, tree *model.Tree, enc model.Encoding, opt
 		}
 		return dst, err
 	}
-	storeCachedDocument(tree.Root, key, out, orig)
+	if useCache {
+		storeCachedDocument(tree.Root, key, out, orig)
+	}
 	return out, nil
 }
 
@@ -395,9 +409,13 @@ func (c *Codec) AppendNode(dst []byte, node *model.Node, enc model.Encoding, opt
 		return dst, model.NewError(model.ErrorTypeApplication, model.TagOperationFailed,
 			"codec: cannot encode a nil node")
 	}
-	key := encodeDocumentKey(c, enc, false, opts)
-	if out, ok := appendCachedDocument(dst, node, key); ok {
-		return out, nil
+	useCache := c.documentCacheEnabled()
+	var key model.EncodeCacheKey
+	if useCache {
+		key = encodeDocumentKey(c, enc, false, opts)
+		if out, ok := appendCachedDocument(dst, node, key); ok {
+			return out, nil
+		}
 	}
 	orig := len(dst)
 	var out []byte
@@ -420,7 +438,9 @@ func (c *Codec) AppendNode(dst []byte, node *model.Node, enc model.Encoding, opt
 		}
 		return dst, err
 	}
-	storeCachedDocument(node, key, out, orig)
+	if useCache {
+		storeCachedDocument(node, key, out, orig)
+	}
 	return out, nil
 }
 

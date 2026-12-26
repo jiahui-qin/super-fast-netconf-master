@@ -23,6 +23,8 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"flag"
 	"fmt"
@@ -39,22 +41,26 @@ import (
 )
 
 const (
-	maxMessageBytes = 8 << 20
-	netconfBase10   = "urn:ietf:params:netconf:base:1.0"
-	netconfBase11   = "urn:ietf:params:netconf:base:1.1"
-	helloXML        = `<?xml version="1.0" encoding="UTF-8"?><hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability><capability>urn:ietf:params:netconf:base:1.1</capability></capabilities></hello>`
-	getConfigRPC    = `<rpc message-id="%d" xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><get-config><source><running/></source></get-config></rpc>`
+	maxMessageBytes  = 8 << 20
+	maxResponseBytes = 8 << 20
+	netconfBase10    = "urn:ietf:params:netconf:base:1.0"
+	netconfBase11    = "urn:ietf:params:netconf:base:1.1"
+	exsysNS          = "urn:example:yang:example-system"
+	helloXML         = `<?xml version="1.0" encoding="UTF-8"?><hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability><capability>urn:ietf:params:netconf:base:1.1</capability></capabilities></hello>`
+	getConfigRPC     = `<rpc message-id="%d" xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><get-config><source><running/></source></get-config></rpc>`
 )
 
 type options struct {
-	protocol string
-	target   string
-	path     string
-	workers  int
-	warmup   time.Duration
-	duration time.Duration
-	username string
-	password string
+	protocol         string
+	target           string
+	path             string
+	workers          int
+	warmup           time.Duration
+	duration         time.Duration
+	username         string
+	password         string
+	expectHostname   string
+	expectInterfaces int
 }
 
 func parseArgs(args []string, stderr io.Writer) (options, int) {
@@ -62,7 +68,7 @@ func parseArgs(args []string, stderr io.Writer) (options, int) {
 	fs := flag.NewFlagSet("loadgen", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: loadgen --protocol restconf|netconf --target host:port [--path /restconf/data/...] [--workers 16] [--warmup 2s] [--duration 10s] [--username admin] [--password admin]")
+		fmt.Fprintln(stderr, "usage: loadgen --protocol restconf|netconf --target host:port [--path /restconf/data/...] [--workers 16] [--warmup 2s] [--duration 10s] [--username admin] [--password admin] [--expect-hostname bench-router] [--expect-interfaces 32]")
 	}
 	fs.StringVar(&o.protocol, "protocol", "restconf", "protocol to load: restconf or netconf")
 	fs.StringVar(&o.target, "target", "127.0.0.1:18181", "server host:port")
@@ -72,6 +78,8 @@ func parseArgs(args []string, stderr io.Writer) (options, int) {
 	fs.DurationVar(&o.duration, "duration", 10*time.Second, "measurement duration")
 	fs.StringVar(&o.username, "username", "admin", "username")
 	fs.StringVar(&o.password, "password", "admin", "password")
+	fs.StringVar(&o.expectHostname, "expect-hostname", "bench-router", "expected seeded hostname (empty disables check)")
+	fs.IntVar(&o.expectInterfaces, "expect-interfaces", 32, "expected seeded interface count (0 disables check)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return o, 0
@@ -110,6 +118,10 @@ func parseArgs(args []string, stderr io.Writer) (options, int) {
 	}
 	if o.protocol == "restconf" && !strings.HasPrefix(o.path, "/") {
 		fmt.Fprintf(stderr, "loadgen: --path must start with '/', got %q\n", o.path)
+		return o, 2
+	}
+	if o.expectInterfaces < 0 {
+		fmt.Fprintf(stderr, "loadgen: --expect-interfaces must be >= 0, got %d\n", o.expectInterfaces)
 		return o, 2
 	}
 	return o, -1
@@ -249,20 +261,62 @@ func runRestconf(o options) (int64, int64, float64, error) {
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(io.Discard, resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 		closeErr := resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
 		}
-		if copyErr != nil {
-			return copyErr
+		if readErr != nil {
+			return readErr
 		}
-		return closeErr
+		if closeErr != nil {
+			return closeErr
+		}
+		if len(body) > maxResponseBytes {
+			return fmt.Errorf("response exceeds %d bytes", maxResponseBytes)
+		}
+		if ct := strings.ToLower(resp.Header.Get("Content-Type")); !strings.HasPrefix(ct, "application/yang-data+json") {
+			return fmt.Errorf("unexpected Content-Type %q", resp.Header.Get("Content-Type"))
+		}
+		return validateRestconfBody(body, o.expectHostname, o.expectInterfaces)
 	}
 	return runPhase(o.workers, o.warmup, o.duration, func(_ int, rec *recorder, stop *atomic.Bool) error {
 		rec.work(stop, one)
 		return nil
 	})
+}
+
+// validateRestconfBody verifies the response is valid JSON carrying the
+// seeded example-system:system dataset (hostname and interface count) so a
+// 200 with an empty or corrupted document cannot masquerade as a success.
+func validateRestconfBody(body []byte, expectHostname string, expectInterfaces int) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	var doc struct {
+		System *struct {
+			Hostname  string            `json:"hostname"`
+			Interface []json.RawMessage `json:"interface"`
+		} `json:"example-system:system"`
+	}
+	if err := dec.Decode(&doc); err != nil {
+		return fmt.Errorf("invalid JSON response: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON data in response")
+		}
+		return fmt.Errorf("invalid trailing response JSON: %w", err)
+	}
+	if doc.System == nil {
+		return errors.New("response missing example-system:system")
+	}
+	if expectHostname != "" && doc.System.Hostname != expectHostname {
+		return fmt.Errorf("response hostname %q, want %q", doc.System.Hostname, expectHostname)
+	}
+	if expectInterfaces > 0 && len(doc.System.Interface) != expectInterfaces {
+		return fmt.Errorf("response interface count %d, want %d", len(doc.System.Interface), expectInterfaces)
+	}
+	return nil
 }
 
 // --- NETCONF ---
@@ -352,7 +406,7 @@ func (c *netconfConn) close() {
 	}
 }
 
-func (c *netconfConn) getConfig() error {
+func (c *netconfConn) getConfig(expectHostname string, expectInterfaces int) error {
 	c.nextID++
 	id := c.nextID
 	req := fmt.Sprintf(getConfigRPC, id)
@@ -369,19 +423,99 @@ func (c *netconfConn) getConfig() error {
 	if err != nil {
 		return fmt.Errorf("read rpc-reply: %w", err)
 	}
-	if !bytes.Contains(reply, []byte("<rpc-reply")) {
-		return fmt.Errorf("reply is not rpc-reply: %q", truncate(reply, 200))
+	return validateNetconfReply(reply, id, expectHostname, expectInterfaces)
+}
+
+// validateNetconfReply strictly parses the rpc-reply XML (well-formedness),
+// checks the echoed message-id, absence of rpc-error, and presence/correctness
+// of the seeded example-system:system payload.
+func validateNetconfReply(reply []byte, id int, expectHostname string, expectInterfaces int) error {
+	dec := xml.NewDecoder(bytes.NewReader(reply))
+	dec.Strict = true
+	type frame struct{ local, space string }
+	var frames []frame
+	var replyID string
+	rootSeen, dataSeen, systemSeen, inHostname := false, false, false, false
+	systemDepth := -1
+	hostname := ""
+	ifaceCount := 0
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("invalid XML reply: %w", err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth := len(frames)
+			local, space := t.Name.Local, t.Name.Space
+			if depth == 0 {
+				if local != "rpc-reply" {
+					return fmt.Errorf("reply root is <%s>, want <rpc-reply>", local)
+				}
+				rootSeen = true
+				for _, a := range t.Attr {
+					if a.Name.Space == "" && a.Name.Local == "message-id" {
+						replyID = a.Value
+					}
+				}
+			}
+			if local == "rpc-error" {
+				return errors.New("rpc-error in reply")
+			}
+			if depth == 1 && local == "data" {
+				dataSeen = true
+			}
+			if dataSeen && systemDepth < 0 && depth == 2 && local == "system" && space == exsysNS {
+				systemSeen = true
+				systemDepth = depth
+			}
+			if systemDepth >= 0 && depth == systemDepth+1 && space == exsysNS {
+				switch local {
+				case "hostname":
+					inHostname = true
+				case "interface":
+					ifaceCount++
+				}
+			}
+			frames = append(frames, frame{local: local, space: space})
+		case xml.CharData:
+			if inHostname {
+				hostname += string(t)
+			}
+		case xml.EndElement:
+			if inHostname && t.Name.Local == "hostname" {
+				inHostname = false
+			}
+			if systemDepth >= 0 && len(frames)-1 == systemDepth {
+				systemDepth = -1
+			}
+			if len(frames) > 0 {
+				frames = frames[:len(frames)-1]
+			}
+		}
 	}
-	idBytes := []byte(strconv.Itoa(id))
-	if !bytes.Contains(reply, []byte(`message-id="`+string(idBytes)+`"`)) &&
-		!bytes.Contains(reply, []byte(`message-id='`+string(idBytes)+`'`)) {
-		return fmt.Errorf("reply message-id does not echo %d", id)
+	if !rootSeen {
+		return errors.New("reply has no rpc-reply root")
 	}
-	if bytes.Contains(reply, []byte("<rpc-error")) {
-		return errors.New("rpc-error in reply")
+	if replyID != strconv.Itoa(id) {
+		return fmt.Errorf("reply message-id %q does not echo %d", replyID, id)
 	}
-	if !bytes.Contains(reply, []byte("<data")) {
+	if !dataSeen {
 		return errors.New("get-config reply missing <data>")
+	}
+	if expectHostname != "" || expectInterfaces > 0 {
+		if !systemSeen {
+			return errors.New("get-config reply missing example-system <system>")
+		}
+	}
+	if expectHostname != "" && strings.TrimSpace(hostname) != expectHostname {
+		return fmt.Errorf("reply hostname %q, want %q", hostname, expectHostname)
+	}
+	if expectInterfaces > 0 && ifaceCount != expectInterfaces {
+		return fmt.Errorf("reply interface count %d, want %d", ifaceCount, expectInterfaces)
 	}
 	return nil
 }
@@ -432,7 +566,7 @@ func runNetconf(o options) (int64, int64, float64, error) {
 	}()
 	ok, errs, seconds, err := runPhase(o.workers, o.warmup, o.duration, func(id int, rec *recorder, stop *atomic.Bool) error {
 		c := conns[id]
-		rec.work(stop, c.getConfig)
+		rec.work(stop, func() error { return c.getConfig(o.expectHostname, o.expectInterfaces) })
 		return nil
 	})
 	return ok, errs, seconds, err

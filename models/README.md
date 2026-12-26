@@ -1,7 +1,9 @@
 # models/
 
 YANG models shipped with lighty-go. `models.go` embeds `std/` and `examples/`
-into the binary via `go:embed`.
+into the binary via `go:embed`. Both directories are loaded by default at
+runtime; `--models <dir>` (CLI) / `WithModels` (SDK) are optional and only add
+or override models from external directories.
 
 - `std/` — standard IETF/IANA models: the ARCH P0 set plus `ietf-ip`; see
   `std/README.md` for the table and import closure.

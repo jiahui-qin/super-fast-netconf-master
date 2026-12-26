@@ -473,6 +473,14 @@ func (e *xmlEncoder) encodeTree(t *model.Tree) *model.Error {
 	return e.emitFragmentChildren(t.Root, nil, 0)
 }
 
+// emitEmptyOpElement writes a self-closing element carrying an edit operation,
+// used to represent a node-level list/leaf-list create/delete/remove/replace
+// with no payload entries/values.
+func (e *xmlEncoder) emitEmptyOpElement(q model.QName, op model.EditOp) *model.Error {
+	_, err := e.writeOpen(q, op, nil, true)
+	return err
+}
+
 func (e *xmlEncoder) encodeNode(node *model.Node) *model.Error {
 	if e.opts.ScopePrefixes {
 		e.prepareScopedPrefixes(node)
@@ -500,6 +508,9 @@ func (e *xmlEncoder) encodeNode(node *model.Node) *model.Error {
 	case model.NodeListEntry:
 		return e.emitElement(node, def, q, 0, node.Op)
 	case model.NodeLeafList:
+		if len(node.Values) == 0 && node.Op != model.OpNone {
+			return e.emitEmptyOpElement(q, node.Op)
+		}
 		if len(node.Values) != 1 {
 			return model.NewError(model.ErrorTypeApplication, model.TagInvalidValue,
 				fmt.Sprintf("codec: XML single leaf-list resource requires exactly 1 value, got %d", len(node.Values)))
@@ -529,6 +540,9 @@ func rootQName(node *model.Node, def *model.SchemaNode) model.QName {
 }
 
 func (e *xmlEncoder) emitListRoot(node *model.Node, q model.QName, def *model.SchemaNode) *model.Error {
+	if len(node.Entries) == 0 && node.Op != model.OpNone {
+		return e.emitEmptyOpElement(q, node.Op)
+	}
 	if len(node.Entries) != 1 {
 		return model.NewError(model.ErrorTypeApplication, model.TagInvalidValue,
 			fmt.Sprintf("codec: XML list resource requires exactly 1 entry, got %d", len(node.Entries)))
@@ -587,6 +601,21 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 			if ldef == nil {
 				ldef = cd
 			}
+			if len(ch.Entries) == 0 {
+				if ch.Op != model.OpNone {
+					sep()
+					q := ch.QName
+					if q.IsZero() && ldef != nil {
+						q = ldef.QName
+					}
+					e.setTopDecls()
+					if err := e.emitEmptyOpElement(q, ch.Op); err != nil {
+						firstErr = err
+						return false
+					}
+					emitted++
+				}
+			}
 			for _, entry := range ch.Entries {
 				if entry == nil || (e.content != model.ContentAll && !nodeVisible(entry, e.content)) {
 					continue
@@ -610,6 +639,19 @@ func (e *xmlEncoder) emitFragmentChildren(node *model.Node, parentDef *model.Sch
 			ldef := ch.Def
 			if ldef == nil {
 				ldef = cd
+			}
+			if len(ch.Values) == 0 && ch.Op != model.OpNone {
+				sep()
+				q := ch.QName
+				if q.IsZero() && ldef != nil {
+					q = ldef.QName
+				}
+				e.setTopDecls()
+				if err := e.emitEmptyOpElement(q, ch.Op); err != nil {
+					firstErr = err
+					return false
+				}
+				emitted++
 			}
 			for i, v := range ch.Values {
 				sep()
@@ -677,6 +719,22 @@ func (e *xmlEncoder) emitContainerBody(node *model.Node, childDef *model.SchemaN
 			if ldef == nil {
 				ldef = cd
 			}
+			if len(ch.Entries) == 0 && ch.Op != model.OpNone {
+				if e.opts.Pretty {
+					e.indent(depth + 1)
+				}
+				q := ch.QName
+				if q.IsZero() && ldef != nil {
+					q = ldef.QName
+				}
+				if err := e.emitEmptyOpElement(q, ch.Op); err != nil {
+					childErr = err
+					return false
+				}
+				if e.opts.Pretty {
+					e.buf = append(e.buf, '\n')
+				}
+			}
 			for _, entry := range ch.Entries {
 				if entry == nil || !e.visible(entry) {
 					continue
@@ -703,6 +761,22 @@ func (e *xmlEncoder) emitContainerBody(node *model.Node, childDef *model.SchemaN
 			ldef := ch.Def
 			if ldef == nil {
 				ldef = cd
+			}
+			if len(ch.Values) == 0 && ch.Op != model.OpNone {
+				if e.opts.Pretty {
+					e.indent(depth + 1)
+				}
+				q := ch.QName
+				if q.IsZero() && ldef != nil {
+					q = ldef.QName
+				}
+				if err := e.emitEmptyOpElement(q, ch.Op); err != nil {
+					childErr = err
+					return false
+				}
+				if e.opts.Pretty {
+					e.buf = append(e.buf, '\n')
+				}
 			}
 			for i, v := range ch.Values {
 				if e.opts.Pretty {

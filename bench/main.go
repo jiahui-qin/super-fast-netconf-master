@@ -7,8 +7,9 @@
 //   - startup_ms    fresh `lighty serve` spawn -> both listeners connectable
 //     (median of --repeat cold starts; each run also checks the
 //     exact "LIGHTY READY" stdout contract line)
-//   - rss_mb        /proc/<pid>/status VmRSS after READY + settle
-//     (median of the same --repeat runs)
+//   - rss_mb        /proc/<pid>/status VmRSS of the serving process after
+//     each loadgen run (median of 2 * --load-repeat samples; includes the
+//     request-path/codec/datastore/connection footprint, not just idle RSS)
 //   - binary_mb     on-disk size of bin/lighty in MiB (deterministic)
 //   - netconf_rps   concurrent SSH sessions (--netconf-workers) issuing
 //     get-config (running, no filter) with chunked framing
@@ -53,24 +54,26 @@ const (
 )
 
 type config struct {
-	lightyBin       string
-	loadgenBin      string
-	models          string
-	netconfAddr     string
-	restconfAddr    string
-	username        string
-	password        string
-	seedJSON        string
-	seedPath        string
-	restPath        string
-	repeat          int
-	loadRepeat      int
-	warmup          time.Duration
-	duration        time.Duration
-	netconfWorkers  int
-	restconfWorkers int
-	readyTimeout    time.Duration
-	rssSettle       time.Duration
+	lightyBin        string
+	loadgenBin       string
+	models           string
+	netconfAddr      string
+	restconfAddr     string
+	username         string
+	password         string
+	seedJSON         string
+	seedPath         string
+	restPath         string
+	repeat           int
+	loadRepeat       int
+	warmup           time.Duration
+	duration         time.Duration
+	netconfWorkers   int
+	restconfWorkers  int
+	readyTimeout     time.Duration
+	rssSettle        time.Duration
+	expectHostname   string
+	expectInterfaces int
 }
 
 var (
@@ -129,6 +132,10 @@ func loadConfig(args []string, stderr io.Writer) (config, int) {
 		fmt.Fprintf(stderr, "[bench] ERROR: %v\n", err)
 		return cfg, 2
 	}
+	if cfg.expectInterfaces, err = envInt("BENCH_EXPECT_INTERFACES", 32); err != nil {
+		fmt.Fprintf(stderr, "[bench] ERROR: %v\n", err)
+		return cfg, 2
+	}
 	warmup, err := envSeconds("BENCH_WARMUP", 2*time.Second)
 	if err != nil {
 		fmt.Fprintf(stderr, "[bench] ERROR: %v\n", err)
@@ -161,7 +168,8 @@ func loadConfig(args []string, stderr io.Writer) (config, int) {
 		fmt.Fprintln(stderr, "             [--ready-timeout 10s] [--rss-settle 250ms]")
 		fmt.Fprintln(stderr, "Environment: BENCH_REPEAT, BENCH_LOAD_REPEAT, BENCH_WARMUP (s), BENCH_DURATION (s), BENCH_NETCONF_WORKERS,")
 		fmt.Fprintln(stderr, "BENCH_RESTCONF_WORKERS, BENCH_MODELS, BENCH_NETCONF_ADDR, BENCH_RESTCONF_ADDR, BENCH_USERNAME, BENCH_PASSWORD,")
-		fmt.Fprintln(stderr, "BENCH_SEED_JSON, BENCH_SEED_PATH, BENCH_REST_PATH, BENCH_READY_TIMEOUT (s), BENCH_RSS_SETTLE (s), LIGHTY_BIN, LOADGEN_BIN.")
+		fmt.Fprintln(stderr, "BENCH_SEED_JSON, BENCH_SEED_PATH, BENCH_REST_PATH, BENCH_READY_TIMEOUT (s), BENCH_RSS_SETTLE (s),")
+		fmt.Fprintln(stderr, "BENCH_EXPECT_HOSTNAME, BENCH_EXPECT_INTERFACES, LIGHTY_BIN, LOADGEN_BIN.")
 	}
 	fs.StringVar(&cfg.lightyBin, "lighty-bin", envOr("LIGHTY_BIN", "bin/lighty"), "lighty binary")
 	fs.StringVar(&cfg.loadgenBin, "loadgen-bin", envOr("LOADGEN_BIN", "bin/lighty-bench"), "loadgen binary")
@@ -173,6 +181,8 @@ func loadConfig(args []string, stderr io.Writer) (config, int) {
 	fs.StringVar(&cfg.seedJSON, "seed-json", envOr("BENCH_SEED_JSON", "bench/data/seed.json"), "seed dataset JSON")
 	fs.StringVar(&cfg.seedPath, "seed-path", envOr("BENCH_SEED_PATH", "/restconf/data/example-system:system"), "seed PUT path")
 	fs.StringVar(&cfg.restPath, "rest-path", envOr("BENCH_REST_PATH", "/restconf/data/example-system:system"), "RESTCONF load GET path")
+	fs.StringVar(&cfg.expectHostname, "expect-hostname", envOr("BENCH_EXPECT_HOSTNAME", "bench-router"), "expected seeded hostname in loadgen responses (empty disables)")
+	fs.IntVar(&cfg.expectInterfaces, "expect-interfaces", cfg.expectInterfaces, "expected seeded interface count in loadgen responses (0 disables)")
 	fs.IntVar(&cfg.repeat, "repeat", cfg.repeat, "repetitions for startup/rss/yang metrics")
 	fs.IntVar(&cfg.loadRepeat, "load-repeat", cfg.loadRepeat, "repetitions for load metrics")
 	fs.DurationVar(&cfg.warmup, "warmup", warmup, "loadgen warmup per run")
@@ -201,6 +211,10 @@ func loadConfig(args []string, stderr io.Writer) (config, int) {
 	}
 	if cfg.warmup < 0 || cfg.duration <= 0 || cfg.readyTimeout <= 0 || cfg.rssSettle < 0 {
 		fmt.Fprintln(stderr, "[bench] ERROR: invalid warmup/duration/ready-timeout/rss-settle")
+		return cfg, 2
+	}
+	if cfg.expectInterfaces < 0 {
+		fmt.Fprintln(stderr, "[bench] ERROR: --expect-interfaces must be >= 0")
 		return cfg, 2
 	}
 	if cfg.username == "" || cfg.password == "" {
@@ -280,17 +294,18 @@ func measureAll(cfg config, stderr io.Writer) (startupMS, rssMB, binaryMB, netco
 	}
 	logf(stderr, "yang_parse_ms=%.2f (median of %d)", yangMS, cfg.repeat)
 
-	startupMS, rssMB, err = measureStartupAndRSS(cfg, stderr)
+	startupMS, err = measureStartup(cfg, stderr)
 	if err != nil {
-		return 0, 0, 0, 0, 0, 0, fmt.Errorf("startup/rss: %w", err)
+		return 0, 0, 0, 0, 0, 0, fmt.Errorf("startup: %w", err)
 	}
-	logf(stderr, "startup_ms=%.2f (median of %d), rss_mb=%.2f (median of %d)", startupMS, cfg.repeat, rssMB, cfg.repeat)
+	logf(stderr, "startup_ms=%.2f (median of %d)", startupMS, cfg.repeat)
 
-	netconfRPS, restconfRPS, err = measureLoad(cfg, stderr)
+	netconfRPS, restconfRPS, rssMB, err = measureLoad(cfg, stderr)
 	if err != nil {
 		return 0, 0, 0, 0, 0, 0, fmt.Errorf("load: %w", err)
 	}
-	logf(stderr, "netconf_rps=%.0f (median of %d), restconf_rps=%.0f (median of %d)", netconfRPS, cfg.loadRepeat, restconfRPS, cfg.loadRepeat)
+	logf(stderr, "rss_mb=%.2f (median of %d load samples), netconf_rps=%.0f (median of %d), restconf_rps=%.0f (median of %d)",
+		rssMB, 2*cfg.loadRepeat, netconfRPS, cfg.loadRepeat, restconfRPS, cfg.loadRepeat)
 	return startupMS, rssMB, binaryMB, netconfRPS, restconfRPS, yangMS, nil
 }
 
@@ -407,6 +422,10 @@ func spawnServer(cfg config) (*serverProcess, error) {
 		"--username", cfg.username,
 		"--password", cfg.password,
 	)
+	// Disable complete-document response caching in the benchmark server so
+	// repeated identical GET/get-config load runs exercise codec/datastore
+	// work instead of measuring cache hits (audit finding round 10).
+	cmd.Env = append(os.Environ(), "LIGHTY_DISABLE_ENCODE_CACHE=1")
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -602,31 +621,21 @@ func readVmRSSMB(pid int) (float64, error) {
 	return 0, fmt.Errorf("VmRSS not found in /proc/%d/status", pid)
 }
 
-func measureStartupAndRSS(cfg config, stderr io.Writer) (float64, float64, error) {
+func measureStartup(cfg config, stderr io.Writer) (float64, error) {
 	startups := make([]float64, 0, cfg.repeat)
-	rssSamples := make([]float64, 0, cfg.repeat)
 	for i := 0; i < cfg.repeat; i++ {
 		sp, err := startAndWait(cfg)
 		if err != nil {
-			return 0, 0, fmt.Errorf("run %d: %w", i+1, err)
+			return 0, fmt.Errorf("run %d: %w", i+1, err)
 		}
-		pid := sp.cmd.Process.Pid
-		if cfg.rssSettle > 0 {
-			time.Sleep(cfg.rssSettle)
-		}
-		rss, rssErr := readVmRSSMB(pid)
 		stopErr := sp.stop()
-		if rssErr != nil {
-			return 0, 0, fmt.Errorf("run %d: %w", i+1, rssErr)
-		}
 		if stopErr != nil {
-			return 0, 0, fmt.Errorf("run %d: %w", i+1, stopErr)
+			return 0, fmt.Errorf("run %d: %w", i+1, stopErr)
 		}
 		startups = append(startups, sp.startupMS)
-		rssSamples = append(rssSamples, rss)
-		logf(stderr, "startup[%d/%d] %.2f ms, rss %.2f MiB", i+1, cfg.repeat, sp.startupMS, rss)
+		logf(stderr, "startup[%d/%d] %.2f ms", i+1, cfg.repeat, sp.startupMS)
 	}
-	return median(startups), median(rssSamples), nil
+	return median(startups), nil
 }
 
 // --- load measurements ---
@@ -679,6 +688,8 @@ func runLoadgen(cfg config, protocol string, stderr io.Writer) (float64, error) 
 		"--duration", cfg.duration.String(),
 		"--username", cfg.username,
 		"--password", cfg.password,
+		"--expect-hostname", cfg.expectHostname,
+		"--expect-interfaces", strconv.Itoa(cfg.expectInterfaces),
 	}
 	timeout := cfg.warmup + cfg.duration + 30*time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -720,14 +731,29 @@ func runLoadgen(cfg config, protocol string, stderr io.Writer) (float64, error) 
 	return rps, nil
 }
 
-func measureLoad(cfg config, stderr io.Writer) (float64, float64, error) {
+func measureLoad(cfg config, stderr io.Writer) (float64, float64, float64, error) {
 	sp, err := startAndWait(cfg)
 	if err != nil {
-		return 0, 0, fmt.Errorf("start server: %w", err)
+		return 0, 0, 0, fmt.Errorf("start server: %w", err)
 	}
 	netRPS := make([]float64, 0, cfg.loadRepeat)
 	restRPS := make([]float64, 0, cfg.loadRepeat)
+	rssSamples := make([]float64, 0, 2*cfg.loadRepeat)
 	var measureErr error
+	sampleRSS := func(label string) {
+		if cfg.rssSettle > 0 {
+			time.Sleep(cfg.rssSettle)
+		}
+		rss, rerr := readVmRSSMB(sp.cmd.Process.Pid)
+		if rerr != nil {
+			if measureErr == nil {
+				measureErr = fmt.Errorf("%s rss: %w", label, rerr)
+			}
+			return
+		}
+		rssSamples = append(rssSamples, rss)
+		logf(stderr, "%s serving rss %.2f MiB", label, rss)
+	}
 	if err := putSeed(cfg, stderr); err != nil {
 		measureErr = err
 	} else {
@@ -739,6 +765,10 @@ func measureLoad(cfg config, stderr io.Writer) (float64, float64, error) {
 			}
 			netRPS = append(netRPS, v)
 			logf(stderr, "netconf_rps[%d/%d] %.0f", i+1, cfg.loadRepeat, v)
+			sampleRSS(fmt.Sprintf("netconf[%d/%d]", i+1, cfg.loadRepeat))
+			if measureErr != nil {
+				break
+			}
 		}
 		if measureErr == nil {
 			for i := 0; i < cfg.loadRepeat; i++ {
@@ -749,17 +779,24 @@ func measureLoad(cfg config, stderr io.Writer) (float64, float64, error) {
 				}
 				restRPS = append(restRPS, v)
 				logf(stderr, "restconf_rps[%d/%d] %.0f", i+1, cfg.loadRepeat, v)
+				sampleRSS(fmt.Sprintf("restconf[%d/%d]", i+1, cfg.loadRepeat))
+				if measureErr != nil {
+					break
+				}
 			}
 		}
 	}
 	stopErr := sp.stop()
 	if measureErr != nil {
-		return 0, 0, measureErr
+		return 0, 0, 0, measureErr
 	}
 	if stopErr != nil {
-		return 0, 0, stopErr
+		return 0, 0, 0, stopErr
 	}
-	return median(netRPS), median(restRPS), nil
+	if len(rssSamples) == 0 {
+		return 0, 0, 0, fmt.Errorf("no serving RSS samples collected")
+	}
+	return median(netRPS), median(restRPS), median(rssSamples), nil
 }
 
 func main() {
